@@ -35,7 +35,6 @@ const TYPES = [
     label: "Scene Description",
     next: "character",
     placeholder: "Rain needles against the windows.",
-    theaterPlaceholder: "(Lights up. A diner, long after midnight.)",
   },
   {
     id: "parenthetical",
@@ -146,8 +145,49 @@ const UPLOAD_ACCEPT = [...UPLOAD_EXTENSIONS, "text/plain", "application/pdf"].jo
 // Line types that always show in capitals.
 const UPPERCASE_TYPES = new Set(["scene-title", "character", "act-title"]);
 
+// Lines whose text shows wrapped in "(" and ")" that the editor adds:
+// parentheticals, and in a theater script scene descriptions (stage
+// directions). Which kind of script is showing is set by App as it renders,
+// so the text helpers below needn't be told.
+let shownKind = FILM;
+function setShownKind(kind) {
+  shownKind = kind;
+}
+
+function isWrapped(type) {
+  return type === "parenthetical" || (type === "scene-description" && shownKind === THEATER);
+}
+
+// Takes the parentheses off a stage direction that has them typed in: one
+// pair around the whole text, or an unmatched "(" at the start or ")" at the
+// end (a direction that ran over two paragraphs). Parentheses inside it stay.
+function unwrapStageDirection(text) {
+  const count = (pattern) => (text.match(pattern) ?? []).length;
+  const opens = count(/\(/g);
+  const closes = count(/\)/g);
+  const startsOpen = /^\s*\(/.test(text);
+  const endsClosed = /\)\s*$/.test(text);
+  // Does the "(" at the start close only at the very end?
+  const wrapsWhole = (() => {
+    if (!startsOpen || !endsClosed) return false;
+    const trimmed = text.trim();
+    let depth = 0;
+    for (let index = 0; index < trimmed.length; index += 1) {
+      if (trimmed[index] === "(") depth += 1;
+      if (trimmed[index] === ")") depth -= 1;
+      if (depth === 0 && index < trimmed.length - 1) return false;
+    }
+    return depth === 0;
+  })();
+  let result = text;
+  if (startsOpen && (wrapsWhole || opens > closes)) result = result.replace(/^(\s*)\(/, "$1");
+  if (endsClosed && (wrapsWhole || closes > opens)) result = result.replace(/\)(\s*)$/, "$1");
+  return result;
+}
+
 function cleanStoredText(type, text) {
   if (type === "parenthetical") return text.replace(/[()]/g, "");
+  if (isWrapped(type)) return unwrapStageDirection(text);
   return text;
 }
 
@@ -164,10 +204,10 @@ function parentheticalEditableText(line) {
 // Caret position at the end of a line's text: just inside the ")" for a
 // parenthetical, since its input shows the text wrapped in parentheses.
 function endCaret(type, text) {
-  return (type === "parenthetical" ? 1 : 0) + cleanStoredText(type, text).length;
+  return boxOffsetShift(type) + cleanStoredText(type, text).length;
 }
 
-// Keeps a parenthetical's caret/selection between its "(" and ")".
+// Keeps a parenthetical's (or stage direction's) caret/selection between its "(" and ")".
 function clampParentheticalSelection(element) {
   const max = Math.max(1, element.value.length - 1);
   const start = Math.min(Math.max(element.selectionStart, 1), max);
@@ -177,11 +217,13 @@ function clampParentheticalSelection(element) {
   }
 }
 
-function parseParentheticalInput(rawValue) {
+// The text inside a wrapped line's "(" and ")". A parenthetical keeps no
+// parentheses of its own; a stage direction may have more inside.
+function parseParentheticalInput(rawValue, type = "parenthetical") {
   let inner = rawValue;
   if (inner.startsWith("(")) inner = inner.slice(1);
   if (inner.endsWith(")")) inner = inner.slice(0, -1);
-  return inner.replace(/[()]/g, "");
+  return type === "parenthetical" ? inner.replace(/[()]/g, "") : inner;
 }
 
 // Which column and which part of it a dual dialogue box holds.
@@ -311,13 +353,13 @@ function freshHistory() {
 function displayText(line) {
   const cleaned = cleanStoredText(line.type, line.text);
   if (UPPERCASE_TYPES.has(line.type)) return cleaned.toUpperCase();
-  if (line.type === "parenthetical" && cleaned.trim()) return `(${cleaned})`;
+  if (isWrapped(line.type) && cleaned.trim()) return `(${cleaned})`;
   return cleaned;
 }
 
 // The exact text a line shows on the page (matches the editor's input value).
 function sheetText(line) {
-  if (line.type === "parenthetical") return parentheticalEditableText(line);
+  if (isWrapped(line.type)) return parentheticalEditableText(line);
   return editableText(line);
 }
 
@@ -681,7 +723,7 @@ function FormattedLineText({ line }) {
       run.text
     ),
   );
-  if (line.type === "parenthetical") return <>({content})</>;
+  if (isWrapped(line.type)) return <>({content})</>;
   return <>{content}</>;
 }
 
@@ -694,7 +736,7 @@ function formattedLineHtml(line) {
       run.types.reduce((inner, type) => `<${tags[type]}>${inner}</${tags[type]}>`, escapeHtml(run.text)),
     )
     .join("");
-  return line.type === "parenthetical" && text.trim() ? `(${html})` : html;
+  return isWrapped(line.type) && text.trim() ? `(${html})` : html;
 }
 
 // The word around a caret, as [start, end), or null if the caret isn't in one.
@@ -801,7 +843,7 @@ function caretRowInfo(element, caret = element.selectionStart) {
 // A parenthetical's text box shows "(" and ")" around the stored text, so its
 // box positions are one more than positions in the text.
 function boxOffsetShift(type) {
-  return type === "parenthetical" ? 1 : 0;
+  return isWrapped(type) ? 1 : 0;
 }
 
 function toTextOffset(line, boxOffset) {
@@ -1042,6 +1084,14 @@ function parseScriptText(rawText, { joinWrappedLines = false, kind = FILM } = {}
       type,
       text: cleanStoredText(type, sourceLine),
     });
+  }
+
+  // A play's stage directions are stored without their parentheses; the
+  // editor shows them around each one.
+  if (kind === THEATER) {
+    for (const line of parsed) {
+      if (line.type === "scene-description") line.text = unwrapStageDirection(line.text);
+    }
   }
 
   return { title, author, lines: parsed };
@@ -1357,6 +1407,7 @@ function App() {
   // script's entry in `scripts`.
   const kind = scriptKind(scripts.find((script) => script.id === activeScriptId));
   const lineTypes = typesFor(kind);
+  setShownKind(kind);
 
   const liveScripts = useMemo(
     () => scripts.map((script) => (script.id === activeScriptId ? { ...script, title, author, lines } : script)),
@@ -1605,7 +1656,7 @@ function App() {
     }
     const element = line && inputRefs.current[line.id];
     if (!line || !element || line.type === "character" || document.activeElement !== element) return;
-    const offset = line.type === "parenthetical" ? 1 : 0;
+    const offset = boxOffsetShift(line.type);
     const text = cleanStoredText(line.type, line.text);
     const toTextIndex = (position) => Math.min(Math.max(position - offset, 0), text.length);
     let start = toTextIndex(element.selectionStart);
@@ -1757,7 +1808,7 @@ function App() {
       const next = [...current];
       next.splice(index + 1, 0, newLine);
       composingLineIdRef.current = newLine.id;
-      const caret = type === "parenthetical" ? 1 : 0;
+      const caret = boxOffsetShift(type);
       editorSelectionRef.current = { id: newLine.id, start: caret, end: caret };
       setActiveId(newLine.id);
       return next;
@@ -2354,7 +2405,7 @@ function App() {
       return;
     }
     const previousText = cleanStoredText(previous.type, previous.text);
-    const caret = (previous.type === "parenthetical" ? 1 : 0) + previousText.length;
+    const caret = boxOffsetShift(previous.type) + previousText.length;
     const mergedText = cleanStoredText(previous.type, previousText + cleanStoredText(line.type, line.text));
 
     composingLineIdRef.current = previous.id;
@@ -2553,10 +2604,12 @@ function App() {
   function handleParentheticalChange(event, line) {
     const rawValue = event.target.value;
     const cursor = event.target.selectionStart;
-    const inner = parseParentheticalInput(rawValue);
+    const inner = parseParentheticalInput(rawValue, line.type);
     // Keep the caret right after what was typed: count the text before it,
-    // ignoring parentheses, then step past the "(".
-    const textBeforeCursor = rawValue.slice(0, cursor).replace(/[()]/g, "");
+    // ignoring the parentheses that come off, then step past the "(".
+    const before = rawValue.slice(0, cursor);
+    const textBeforeCursor =
+      line.type === "parenthetical" ? before.replace(/[()]/g, "") : before.replace(/^\(/, "");
     const nextCursor = 1 + Math.min(textBeforeCursor.length, inner.length);
 
     composingLineIdRef.current = line.id;
@@ -2632,7 +2685,7 @@ function App() {
       return;
     }
     const targetText = sheetText(target);
-    const wrapped = target.type === "parenthetical" ? 1 : 0;
+    const wrapped = boxOffsetShift(target.type);
     const caret = fromAbove ? wrapped : targetText.length - wrapped;
     composingLineIdRef.current = target.id;
     editorSelectionRef.current = { id: target.id, start: caret, end: caret };
@@ -2649,7 +2702,7 @@ function App() {
     const next = lines[index + 1];
     const speechFollows = next && (next.type === "dialogue" || next.type === "parenthetical");
     if (speechFollows && !cleanStoredText(next.type, next.text).trim()) {
-      const caret = next.type === "parenthetical" ? 1 : 0;
+      const caret = boxOffsetShift(next.type);
       composingLineIdRef.current = next.id;
       editorSelectionRef.current = { id: next.id, start: caret, end: caret };
       setActiveId(next.id);
@@ -2672,7 +2725,7 @@ function App() {
       cycleType(line);
       return;
     }
-    if (event.key === "Enter" && line.type !== "parenthetical") {
+    if (event.key === "Enter" && !isWrapped(line.type)) {
       event.preventDefault();
       if (!event.shiftKey && isCaretAtTextStart(event, line)) {
         insertLineAbove(line);
@@ -3380,7 +3433,7 @@ function App() {
                       (() => {
                         // Highlight for the part of this line inside a selection across lines.
                         const [from, to] = selectedSpans.get(line.id).map((offset) => toBoxOffset(line, offset));
-                        const text = line.type === "parenthetical" ? parentheticalEditableText(line) : editableText(line);
+                        const text = isWrapped(line.type) ? parentheticalEditableText(line) : editableText(line);
                         return (
                           <div className="formatted-mirror selection-mirror" aria-hidden="true">
                             {text.slice(0, from)}
@@ -3394,7 +3447,7 @@ function App() {
                       <div className="dual-dialogue-grid">
                         {DUAL_FIELDS.map((field) => renderDualField(line, field))}
                       </div>
-                    ) : line.type === "parenthetical" ? (
+                    ) : isWrapped(line.type) ? (
                       <textarea
                         ref={(element) => assignInputRef(line.id, element, true)}
                         className={line.styles?.length ? "is-formatted" : undefined}

@@ -1163,7 +1163,8 @@ textarea {
 /* Theater scripts. Act titles: 18pt, bold, underlined and centered, with
    three extra blank lines under them (main.jsx starts each act on a new
    page). Scene titles: 14pt, bold and centered. Scene descriptions (stage
-   directions): italic, indented 1.125in from the left margin. Each line box
+   directions): italic, indented 1.125in from the left margin, and wrapped
+   in parentheses the editor adds (see isWrapped in main.jsx). Each line box
    is a whole number of 24px rows so the editor's boxes snap to it. */
 .is-theater .sheet-line--act-title,
 .is-theater .script-line.act-title {
