@@ -1097,7 +1097,7 @@ function App() {
   const [importText, setImportText] = useState("");
   const [status, setStatus] = useState("");
   const [isImporting, setIsImporting] = useState(false);
-  // Which modal is open: null | "help" | "delete-script" | "import-choice" | "import-paste".
+  // Which modal is open: null | "help" | "delete-script" | "new-script" | "import-paste".
   const [modal, setModal] = useState(null);
   // Each modal that opens takes the next theme button color, in sidebar order.
   const [modalColorIndex, setModalColorIndex] = useState(-1);
@@ -2625,6 +2625,11 @@ function App() {
     return true;
   }
 
+  function startBlankScript() {
+    closeModal();
+    openNewScript();
+  }
+
   function chooseFileToUpload() {
     closeModal();
     fileInputRef.current?.click();
@@ -2798,7 +2803,7 @@ function App() {
             <button
               type="button"
               className="new-script-button"
-              onClick={() => openNewScript()}
+              onClick={() => openModal("new-script")}
               aria-label="New script"
               data-tooltip="New Script"
             >
@@ -2823,16 +2828,6 @@ function App() {
               data-tooltip="Copy Script"
             >
               <Copy size={18} aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              className="icon-action-button icon-action-button--import"
-              onClick={() => openModal("import-choice")}
-              aria-label="import"
-              data-tooltip="Import"
-            >
-              <FilePlus2 size={18} aria-hidden="true" />
             </button>
 
             <button
@@ -2924,16 +2919,20 @@ function App() {
       />
 
       <section className="desk" ref={deskRef}>
-        {modal === "import-choice" &&
+        {modal === "new-script" &&
           renderModal(
-            "import-choice-title",
+            "new-script-title",
             <>
-              <h2 id="import-choice-title" className="modal-title">
-                Import A Script
+              <h2 id="new-script-title" className="modal-title">
+                New Script
               </h2>
-              <p className="modal-copy">Paste script text, or upload a script file. It opens as a new script.</p>
+              <p className="modal-copy">Start from a blank script, or bring one in by pasting text or uploading a file. It opens in a new tab.</p>
 
-              <div className="modal-choice-grid">
+              <div className="modal-choice-grid modal-choice-grid--three">
+                <button type="button" className="modal-choice" onClick={startBlankScript}>
+                  <FilePlus2 size={22} aria-hidden="true" />
+                  Blank Script
+                </button>
                 <button type="button" className="modal-choice" onClick={() => openModal("import-paste")}>
                   <ClipboardPaste size={22} aria-hidden="true" />
                   Paste Text
@@ -2964,7 +2963,7 @@ function App() {
                 autoFocus
               />
               <div className="modal-actions">
-                <button type="button" className="modal-button" onClick={() => openModal("import-choice")}>
+                <button type="button" className="modal-button" onClick={() => openModal("new-script")}>
                   <ArrowLeft size={16} aria-hidden="true" />
                   Back
                 </button>
@@ -3306,7 +3305,7 @@ function App() {
           ))}
         </div>
         <div className="script-tab-actions">
-          <button type="button" className="script-tab-action" onClick={() => openNewScript()}>
+          <button type="button" className="script-tab-action" onClick={() => openModal("new-script")}>
             <Plus size={15} aria-hidden="true" />
             New
           </button>
@@ -3377,19 +3376,18 @@ function App() {
 
               <div className="mobile-menu-section">
                 {[
-                  { label: "New Script", Icon: Plus, onClick: () => openNewScript(), tone: "new" },
+                  {
+                    label: "New Script",
+                    Icon: Plus,
+                    onClick: () => {
+                      setIsMenuOpen(false);
+                      openModal("new-script");
+                    },
+                    tone: "new",
+                  },
                   { label: "Duplicate Script", Icon: CopyPlus, onClick: duplicateScript, tone: "new" },
                   { label: "Download PDF", Icon: Download, onClick: downloadPdf, tone: "download" },
                   { label: "Copy Script", Icon: Copy, onClick: copyScriptToClipboard, tone: "copy" },
-                  {
-                    label: "Import",
-                    Icon: FilePlus2,
-                    onClick: () => {
-                      setIsMenuOpen(false);
-                      openModal("import-choice");
-                    },
-                    tone: "import",
-                  },
                   { label: "Restore Backup", Icon: RefreshCw, onClick: restoreBackupScript, tone: "restore" },
                   {
                     label: "How It Works",
