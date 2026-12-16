@@ -1024,6 +1024,10 @@ function App() {
 
   function restoreEditorFocus(lineId, element) {
     if (!element || composingLineIdRef.current !== lineId) return;
+    // A line that moves to another page gets a new text box. A restore queued
+    // for the old, removed box must not use up the saved caret, or the new box
+    // gets focus with its caret at the start.
+    if (!element.isConnected || inputRefs.current[lineId] !== element) return;
 
     const pending = editorSelectionRef.current;
     const shouldFocus = document.activeElement !== element;
@@ -1468,7 +1472,7 @@ function App() {
     if (!element) return;
 
     requestAnimationFrame(() => {
-      restoreEditorFocus(targetId, element);
+      restoreEditorFocus(targetId, inputRefs.current[targetId]);
     });
   }, [lines, pages, activeId]);
 
