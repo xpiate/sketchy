@@ -2377,17 +2377,14 @@ function App() {
   }
 
   // Fills in the character name and moves to that character's dialogue: the
-  // next line if it's already dialogue or a parenthetical, else a new one.
+  // next line if it's an empty dialogue or parenthetical, else a new dialogue
+  // line (Tab changes its type).
   function acceptCharacterName(line, name) {
     updateLine(line.id, { text: name });
     const index = lines.findIndex((candidate) => candidate.id === line.id);
     const next = lines[index + 1];
     const speechFollows = next && (next.type === "dialogue" || next.type === "parenthetical");
-    // The character already speaks: open a new line between the name and the
-    // speech, a parenthetical when dialogue comes right after (Tab changes it).
-    if (speechFollows && cleanStoredText(next.type, next.text).trim()) {
-      addLine(line.id, next.type === "dialogue" ? "parenthetical" : "dialogue");
-    } else if (speechFollows) {
+    if (speechFollows && !cleanStoredText(next.type, next.text).trim()) {
       const caret = next.type === "parenthetical" ? 1 : 0;
       composingLineIdRef.current = next.id;
       editorSelectionRef.current = { id: next.id, start: caret, end: caret };
