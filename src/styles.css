@@ -1051,7 +1051,7 @@ textarea {
 
 /* A real Letter page. Screen pages and printed pages both use this, and
    main.jsx paginates with the same numbers (PAGE_CONTENT_HEIGHT,
-   LINE_HEIGHT, BLOCK_GAP, HEADER_HEIGHT), so the PDF matches the screen. */
+   LINE_HEIGHT, BLOCK_GAP), so the PDF matches the screen. */
 .sheet {
   position: relative;
   flex: none;
@@ -1077,18 +1077,48 @@ textarea {
   right: 1in;
 }
 
-/* Title, blank line, author, two blank lines: HEADER_HEIGHT in main.jsx. */
-.sheet-header {
-  display: grid;
-  grid-template-rows: 16px 16px;
-  row-gap: 16px;
-  height: 80px;
+/* Running header, on the page number's line: "Title by Author" in small
+   light gray type, from the left margin to clear of the number. */
+.sheet-running-header {
+  position: absolute;
+  top: 0.5in;
+  left: 1.5in;
+  right: 1.75in;
+  overflow: hidden;
+  color: #9a9a9a;
+  font-size: 10.667px; /* 8pt */
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* The title page, in front of the script: title, "By" and author, a blank
+   line apart, centered across the text area and down the page. */
+.title-page {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  height: 100%;
   text-align: center;
 }
 
-.sheet-title,
+.title-page > * + * {
+  margin-top: 16px;
+}
+
+.title-page > div {
+  min-height: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.title-page-title,
 .screenplay-title {
   font-weight: 700;
+}
+
+.author-input::placeholder {
+  color: rgba(17, 17, 17, 0.28);
 }
 
 .screenplay-title,
@@ -1128,6 +1158,85 @@ textarea {
 .sheet-line--dialogue {
   width: 66.666%;
   margin-inline: auto;
+}
+
+/* Theater scripts. Act titles: 18pt, bold, underlined and centered, with
+   three extra blank lines under them (main.jsx starts each act on a new
+   page). Scene titles: 14pt, bold and centered. Scene descriptions (stage
+   directions): italic, indented 1.125in from the left margin. Each line box
+   is a whole number of 24px rows so the editor's boxes snap to it. */
+.is-theater .sheet-line--act-title,
+.is-theater .script-line.act-title {
+  padding-bottom: 48px;
+  font-size: 24px;
+  line-height: 24px;
+}
+
+/* Line controls sit beside the act title's text, not the space under it. */
+.is-theater .script-line.act-title > .line-drag-handle,
+.is-theater .script-line.act-title > .line-type-menu-wrap {
+  top: 12px;
+}
+
+.is-theater .sheet-line--scene-title,
+.is-theater .script-line.scene-title {
+  font-size: 18.667px;
+  line-height: 24px;
+}
+
+.is-theater .sheet-line--act-title,
+.is-theater .act-title textarea,
+.is-theater .act-title > .formatted-mirror {
+  font-weight: 700;
+  text-align: center;
+  text-decoration: underline;
+}
+
+.is-theater .sheet-line--scene-title,
+.is-theater .scene-title textarea,
+.is-theater .scene-title > .formatted-mirror {
+  font-weight: 700;
+  text-align: center;
+}
+
+.is-theater .sheet-line--scene-description {
+  margin-left: 1.125in;
+  font-style: italic;
+}
+
+.is-theater .scene-description textarea {
+  width: calc(100% - 1.125in);
+  margin-left: 1.125in;
+  font-style: italic;
+}
+
+.is-theater .scene-description > .formatted-mirror {
+  left: 1.125in;
+  width: calc(100% - 1.125in);
+  font-style: italic;
+}
+
+/* Theater speeches: the character name starts 2.5in into the text area
+   (4in from the page edge) instead of being centered, and dialogue runs
+   the full width of the text area. The name box keeps its full width; the
+   2.5in is padding inside it. */
+.is-theater .sheet-line--character,
+.is-theater .character .line-input,
+.is-theater .character > .selection-mirror {
+  padding-left: 2.5in;
+  text-align: left;
+}
+
+.is-theater .sheet-line--dialogue,
+.is-theater .dialogue textarea,
+.is-theater .dialogue .line-input {
+  width: 100%;
+  margin: 0;
+}
+
+.is-theater .dialogue > .formatted-mirror {
+  left: 0;
+  width: 100%;
 }
 
 /* Dual dialogue: two columns in one line, names on the first row and their
@@ -1468,7 +1577,7 @@ textarea {
   text-transform: uppercase;
 }
 
-.scene-title textarea,
+.is-film .scene-title textarea,
 .scene-description textarea {
   text-align: left;
 }
@@ -1991,6 +2100,11 @@ textarea {
     color: #000;
     break-after: page;
     page-break-after: always;
+  }
+
+  /* The title page centers its lines in the 9in between the margins. */
+  .print-sheet.title-sheet {
+    height: 10in;
   }
 
   .print-sheet:last-child {

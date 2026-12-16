@@ -35,7 +35,9 @@ These use normal sentence case instead:
 
 ## Pages
 
-- The pages on screen and the downloaded PDF must look identical. Both use the `.sheet` rules in `src/styles.css` and the page geometry constants at the top of `src/main.jsx` (`PAGE_CONTENT_HEIGHT`, `LINE_HEIGHT`, `BLOCK_GAP`, `HEADER_HEIGHT`). Change them together.
+- The pages on screen and the downloaded PDF must look identical. Both use the `.sheet` rules in `src/styles.css` and the page geometry constants at the top of `src/main.jsx` (`PAGE_CONTENT_HEIGHT`, `LINE_HEIGHT`, `BLOCK_GAP`). Change them together.
+- Every script starts with a title page (title, "By", author, centered across and down the page) with no page number. Script pages after the first show "Title by Author" in light gray at the top left, on the page number's line.
+- A script is film or theater (`script.kind`), chosen when it's made. Pages carry `.is-film` or `.is-theater`, and theater-only layout rules hang off `.is-theater`.
 - Nothing may change the width of a line's text box on screen (padding, borders, buttons). Controls such as the line-type toggle sit in the page margin.
 
 ## Keyboard Shortcuts
