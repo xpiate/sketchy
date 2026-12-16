@@ -12,7 +12,7 @@ A screenplay editor that works like a text editor. **[Open Sketchy](https://toni
 - Drag lines (or a selection of them) to rearrange the script, or move them with ⌥↑↓
 - A How It Works guide behind the ? button
 - Bold, italic and strikethrough (⌘B, ⌘I, ⌘⇧X), plus undo and redo
-- Import a script from text or a PDF
+- Start a new script blank, or from pasted text, a text file or a PDF
 - Work on several scripts at once in tabs, and duplicate a draft to try another version
 - Layouts for desktop, tablet and phone
 - Two themes: Fun and Focused
