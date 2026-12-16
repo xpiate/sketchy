@@ -883,9 +883,10 @@ function parseScriptText(rawText, { joinWrappedLines = false } = {}) {
   for (const { text: sourceLine, continues } of entries) {
     if (collectingRight && parsed.at(-1) === collectingRight) {
       const right = collectingRight.dual.right;
-      const type = classifyLine(sourceLine, right.text ? "dialogue" : "character");
+      // Lines right under the second speech (no blank line) are still part of it.
+      const type = classifyLine(sourceLine, continues || !right.text ? "character" : "dialogue");
       if (type === "dialogue" || type === "parenthetical") {
-        right.text = [right.text, sourceLine].filter(Boolean).join(" ");
+        right.text = !right.text ? sourceLine : joinWrappedLines ? joinWrapped(right.text, sourceLine) : `${right.text} ${sourceLine}`;
         continue;
       }
     }
@@ -941,6 +942,47 @@ function parseScriptText(rawText, { joinWrappedLines = false } = {}) {
 // A page number printed in a page's top or bottom margin: "2.", "2", "Page 2 of 9".
 const pageNumberPattern = /^(?:page\s+)?\d+\.?(?:\s+of\s+\d+)?$/i;
 
+// Splits one printed row (its pieces sorted left to right) into the runs of
+// text a wide gap separates, as the two columns of dual dialogue are. Inside
+// a run, pieces only get a space between them where the page shows a gap, so
+// a word split into two pieces stays whole.
+function rowSegments(items) {
+  const segments = [];
+  items.forEach((item, index) => {
+    const before = items[index - 1];
+    const gap = before ? item.x - (before.x + before.width) : 0;
+    const segment = segments.at(-1);
+    if (!before || gap > item.size * 1.5) {
+      segments.push({ x: item.x, end: item.x + item.width, text: item.text });
+      return;
+    }
+    segment.text += gap > item.size * 0.2 ? ` ${item.text}` : item.text;
+    segment.end = item.x + item.width;
+  });
+  return segments
+    .map((segment) => ({ ...segment, text: segment.text.replace(/\s+/g, " ").trim() }))
+    .filter((segment) => segment.text);
+}
+
+// Dual dialogue prints as two names side by side, then each speech in its
+// own column. Reads one starting at `index` into Fountain's form (the second
+// name marked "^"), which the parser already turns into a dual dialogue line.
+function readDualDialogue(pageRows, index, wrapsFrom) {
+  const names = pageRows[index].segments;
+  if (names.length !== 2 || !names.every((name) => looksUppercase(name.text))) return null;
+
+  // Halfway between the two centered names is the line between the columns.
+  const middle = names.reduce((sum, name) => sum + (name.x + name.end) / 2, 0) / 2;
+  const left = [names[0].text];
+  const right = [`${names[1].text} ^`];
+  let end = index + 1;
+  while (end < pageRows.length && wrapsFrom(end)) {
+    for (const segment of pageRows[end].segments) (segment.x < middle ? left : right).push(segment.text);
+    end += 1;
+  }
+  return { text: `${left.join("\n")}\n\n${right.join("\n")}`, end };
+}
+
 async function extractPdfText(file) {
   const pdfjsLib = await import("pdfjs-dist");
   const pdfWorker = await import("pdfjs-dist/build/pdf.worker.mjs?url");
@@ -973,19 +1015,9 @@ async function extractPdfText(file) {
 
     const pageRows = rows
       .map((row) => {
-        const sorted = row.items.sort((a, b) => a.x - b.x);
-        // Pieces of one row only get a space between them where the page
-        // shows a gap, so a word split into two pieces stays whole.
-        const text = sorted
-          .map((item, index) => {
-            const before = sorted[index - 1];
-            const gap = before ? item.x - (before.x + before.width) : 0;
-            return before && gap > item.size * 0.2 ? ` ${item.text}` : item.text;
-          })
-          .join("")
-          .replace(/\s+/g, " ")
-          .trim();
-        return { y: row.y, size: Math.max(...sorted.map((item) => item.size)), text };
+        const segments = rowSegments(row.items.sort((a, b) => a.x - b.x));
+        const text = segments.map((segment) => segment.text).join(" ");
+        return { y: row.y, size: Math.max(...row.items.map((item) => item.size)), segments, text };
       })
       .filter((row) => row.text);
 
@@ -995,15 +1027,15 @@ async function extractPdfText(file) {
 
     // One line apart is a wrapped element; more than that means a blank line
     // between elements, which the parser needs to tell them apart.
-    pages.push(
-      pageRows
-        .map((row, index) => {
-          if (index === 0) return row.text;
-          const gap = pageRows[index - 1].y - row.y;
-          return `${gap > row.size * 1.5 ? "\n\n" : "\n"}${row.text}`;
-        })
-        .join(""),
-    );
+    const wrapsFrom = (index) => index > 0 && pageRows[index - 1].y - pageRows[index].y <= pageRows[index].size * 1.5;
+    const parts = [];
+    for (let index = 0; index < pageRows.length; ) {
+      const separator = index === 0 ? "" : wrapsFrom(index) ? "\n" : "\n\n";
+      const dual = readDualDialogue(pageRows, index, wrapsFrom);
+      parts.push(`${separator}${dual ? dual.text : pageRows[index].text}`);
+      index = dual ? dual.end : index + 1;
+    }
+    pages.push(parts.join(""));
   }
 
   return pages.join("\n\n");
@@ -2797,8 +2829,8 @@ function App() {
               type="button"
               className="icon-action-button icon-action-button--import"
               onClick={() => openModal("import-choice")}
-              aria-label="upload script"
-              data-tooltip="Upload Script"
+              aria-label="import"
+              data-tooltip="Import"
             >
               <FilePlus2 size={18} aria-hidden="true" />
             </button>
@@ -2897,7 +2929,7 @@ function App() {
             "import-choice-title",
             <>
               <h2 id="import-choice-title" className="modal-title">
-                Upload A Script
+                Import A Script
               </h2>
               <p className="modal-copy">Paste script text, or upload a script file. It opens as a new script.</p>
 
@@ -3350,7 +3382,7 @@ function App() {
                   { label: "Download PDF", Icon: Download, onClick: downloadPdf, tone: "download" },
                   { label: "Copy Script", Icon: Copy, onClick: copyScriptToClipboard, tone: "copy" },
                   {
-                    label: "Upload Script",
+                    label: "Import",
                     Icon: FilePlus2,
                     onClick: () => {
                       setIsMenuOpen(false);
