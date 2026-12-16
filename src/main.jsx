@@ -797,24 +797,90 @@ function classifyLine(text, previousType) {
   return "scene-description";
 }
 
-function parseScriptText(rawText) {
+const authorLinePattern = /^(?:written\s+)?by(?:\s+(.+))?$/i;
+
+// Pulls a title and author off the top of imported text: Sketchy's own
+// "Title / by Author" header (PDF or copied text), or a Fountain title page
+// ("Title: ...", "Author: ..."). Returns the lines that remain.
+function takeTitleHeader(entries) {
+  const header = { title: "", author: "" };
+  if (!entries.length) return { ...header, entries };
+
+  // Fountain title page: "Key: value" lines up to the first blank line.
+  if (/^title\s*:/i.test(entries[0].text)) {
+    let end = 1;
+    while (end < entries.length && entries[end].continues) end += 1;
+    for (const { text } of entries.slice(0, end)) {
+      const [, key, value] = text.match(/^([A-Za-z ]+?)\s*:\s*(.*)$/) ?? [];
+      if (/^title$/i.test(key ?? "")) header.title = value;
+      if (/^(authors?|written by)$/i.test(key ?? "")) header.author = value;
+    }
+    return { ...header, entries: entries.slice(end) };
+  }
+
+  const isShort = (text) => text.length <= 80 && !/[.!?]$/.test(text);
+  const authorAt = (index) => {
+    const match = entries[index]?.text.match(authorLinePattern);
+    if (!match || !isShort(entries[index].text)) return null;
+    // "Written by" on its own line, the name on the next.
+    if (!match[1]) return entries[index + 1] && isShort(entries[index + 1].text) ? { name: entries[index + 1].text, end: index + 2 } : null;
+    return { name: match[1], end: index + 1 };
+  };
+
+  const [first] = entries;
+  const byFirst = authorAt(0);
+  if (byFirst) return { title: "", author: byFirst.name, entries: entries.slice(byFirst.end) };
+
+  const bySecond = !sceneHeadingPattern.test(first.text) && isShort(first.text) ? authorAt(1) : null;
+  if (bySecond) return { title: first.text, author: bySecond.name, entries: entries.slice(bySecond.end) };
+
+  return { ...header, entries };
+}
+
+// Joins a printed line that wrapped onto the line before it. A line broken
+// at a hyphen or dash rejoins without a space.
+function joinWrapped(text, more) {
+  return /[^\s-]-$|—$/.test(text) ? `${text}${more}` : `${text} ${more}`;
+}
+
+// In a PDF a long element wraps over several printed lines, with no blank
+// line between them. Says whether `sourceLine` carries on `previous`.
+function continuesWrappedLine(previous, sourceLine) {
+  if (sceneHeadingPattern.test(sourceLine) || transitionPattern.test(sourceLine)) return false;
+  if (previous.type === "scene-description") return true;
+  if (previous.type === "dialogue") {
+    const openParenthetical = previous.text.startsWith("(") && !previous.text.includes(")");
+    return openParenthetical || !sourceLine.startsWith("(");
+  }
+  return false;
+}
+
+// Turns imported text into script lines. Blank lines separate elements.
+// With `joinWrappedLines` (PDFs), lines inside one paragraph that continue
+// the same element are joined back into it instead of becoming new lines.
+function parseScriptText(rawText, { joinWrappedLines = false } = {}) {
   const cleaned = rawText
     .replace(/\r/g, "")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 
-  if (!cleaned) return [];
+  if (!cleaned) return { title: "", author: "", lines: [] };
 
-  const sourceLines = cleaned
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
+  // Each line, and whether it follows on from the line above (no blank between).
+  const allEntries = cleaned.split(/\n\s*\n/).flatMap((paragraph) =>
+    paragraph
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((text, index) => ({ text, continues: index > 0 })),
+  );
+  const { title, author, entries } = takeTitleHeader(allEntries);
 
   const parsed = [];
   // A dual dialogue line still taking the second speaker's lines.
   let collectingRight = null;
-  for (const sourceLine of sourceLines) {
+  for (const { text: sourceLine, continues } of entries) {
     if (collectingRight && parsed.at(-1) === collectingRight) {
       const right = collectingRight.dual.right;
       const type = classifyLine(sourceLine, right.text ? "dialogue" : "character");
@@ -846,8 +912,21 @@ function parseScriptText(rawText) {
       }
     }
 
-    const previousType = parsed.at(-1)?.type;
-    const type = classifyLine(sourceLine, previousType);
+    const previous = parsed.at(-1);
+    if (joinWrappedLines && continues && previous && previous.type !== DUAL && continuesWrappedLine(previous, sourceLine)) {
+      previous.text = joinWrapped(previous.text, sourceLine);
+      // A parenthetical that wrapped reads as dialogue until its ")" arrives.
+      if (previous.type === "dialogue" && /^\(.+\)$/.test(previous.text)) {
+        previous.type = "parenthetical";
+        previous.text = cleanStoredText("parenthetical", previous.text);
+      }
+      continue;
+    }
+
+    // Still inside a speech (no blank line yet): more dialogue, or a
+    // parenthetical, belongs to the speech, not to new description.
+    const insideSpeech = continues && ["dialogue", "parenthetical"].includes(previous?.type);
+    const type = classifyLine(sourceLine, insideSpeech ? "character" : previous?.type);
     if (!type) continue;
     parsed.push({
       id: crypto.randomUUID(),
@@ -856,8 +935,11 @@ function parseScriptText(rawText) {
     });
   }
 
-  return parsed;
+  return { title, author, lines: parsed };
 }
+
+// A page number printed in a page's top or bottom margin: "2.", "2", "Page 2 of 9".
+const pageNumberPattern = /^(?:page\s+)?\d+\.?(?:\s+of\s+\d+)?$/i;
 
 async function extractPdfText(file) {
   const pdfjsLib = await import("pdfjs-dist");
@@ -875,8 +957,10 @@ async function extractPdfText(file) {
       .filter((item) => item.str?.trim())
       .map((item) => ({
         text: item.str,
-        x: Math.round(item.transform[4]),
-        y: Math.round(item.transform[5]),
+        x: item.transform[4],
+        y: item.transform[5],
+        width: item.width ?? 0,
+        size: Math.abs(item.transform[3]) || 12,
       }))
       .sort((a, b) => b.y - a.y || a.x - b.x);
 
@@ -887,18 +971,38 @@ async function extractPdfText(file) {
       else rows.push({ y: item.y, items: [item] });
     }
 
+    const pageRows = rows
+      .map((row) => {
+        const sorted = row.items.sort((a, b) => a.x - b.x);
+        // Pieces of one row only get a space between them where the page
+        // shows a gap, so a word split into two pieces stays whole.
+        const text = sorted
+          .map((item, index) => {
+            const before = sorted[index - 1];
+            const gap = before ? item.x - (before.x + before.width) : 0;
+            return before && gap > item.size * 0.2 ? ` ${item.text}` : item.text;
+          })
+          .join("")
+          .replace(/\s+/g, " ")
+          .trim();
+        return { y: row.y, size: Math.max(...sorted.map((item) => item.size)), text };
+      })
+      .filter((row) => row.text);
+
+    // Page numbers sit alone above or below the text; the editor adds its own.
+    if (pageRows.length && pageNumberPattern.test(pageRows[0].text)) pageRows.shift();
+    if (pageRows.length && pageNumberPattern.test(pageRows.at(-1).text)) pageRows.pop();
+
+    // One line apart is a wrapped element; more than that means a blank line
+    // between elements, which the parser needs to tell them apart.
     pages.push(
-      rows
-        .map((row) =>
-          row.items
-            .sort((a, b) => a.x - b.x)
-            .map((item) => item.text)
-            .join(" ")
-            .replace(/\s+/g, " ")
-            .trim(),
-        )
-        .filter(Boolean)
-        .join("\n"),
+      pageRows
+        .map((row, index) => {
+          if (index === 0) return row.text;
+          const gap = pageRows[index - 1].y - row.y;
+          return `${gap > row.size * 1.5 ? "\n\n" : "\n"}${row.text}`;
+        })
+        .join(""),
     );
   }
 
@@ -2474,17 +2578,18 @@ function App() {
     }
   }
 
-  // Imported scripts open in a new tab, named after the file if there is one.
-  function applyImportedText(rawText, label = "text", importTitle = UNTITLED) {
-    const parsed = parseScriptText(rawText);
-    if (!parsed.length) {
+  // Imported scripts open in a new tab, named after the script's own title
+  // header if it has one, else the file.
+  function applyImportedText(rawText, label = "text", importTitle = UNTITLED, parseOptions) {
+    const parsed = parseScriptText(rawText, parseOptions);
+    if (!parsed.lines.length) {
       flashStatus(`No editable text found in that ${label}.`);
       return false;
     }
 
-    openNewScript({ title: importTitle, lines: parsed });
+    openNewScript({ title: parsed.title || importTitle, author: parsed.author, lines: parsed.lines });
     setImportText("");
-    flashStatus(`Imported ${parsed.length} lines from ${label} into a new tab.`);
+    flashStatus(`Imported ${parsed.lines.length} lines from ${label} into a new tab.`);
     return true;
   }
 
@@ -2503,7 +2608,7 @@ function App() {
     try {
       const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
       const rawText = isPdf ? await extractPdfText(file) : await file.text();
-      applyImportedText(rawText, file.name, file.name.replace(/\.[^.]+$/, "") || UNTITLED);
+      applyImportedText(rawText, file.name, file.name.replace(/\.[^.]+$/, "") || UNTITLED, { joinWrappedLines: isPdf });
     } catch (error) {
       flashStatus(`Could not import ${file.name}. ${error.message}`);
     } finally {
