@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowLeft, CircleQuestionMark, ClipboardPaste, ChevronDown, Copy, CopyPlus, Download, FileUp, GripVertical, Menu, Plus, Redo2, RefreshCw, FilePlus2, Undo2, X, Bold, Italic, Strikethrough } from "lucide-react";
+import { ArrowLeft, CircleQuestionMark, Clapperboard, ClipboardPaste, Drama, ChevronDown, Copy, CopyPlus, Download, FileUp, GripVertical, Menu, Plus, Redo2, RefreshCw, FilePlus2, Undo2, X, Bold, Italic, Strikethrough } from "lucide-react";
 import "./styles.css";
 
 // TODO: don't autofill anything besides character
@@ -35,6 +35,7 @@ const TYPES = [
     label: "Scene Description",
     next: "character",
     placeholder: "Rain needles against the windows.",
+    theaterPlaceholder: "(Lights up. A diner, long after midnight.)",
   },
   {
     id: "parenthetical",
@@ -43,10 +44,19 @@ const TYPES = [
     placeholder: "quietly",
   },
   {
+    // Theater scripts only: "ACT ONE", centered, bold and underlined.
+    id: "act-title",
+    label: "Act Title",
+    next: "scene-title",
+    placeholder: "ACT ONE",
+    theaterOnly: true,
+  },
+  {
     id: "scene-title",
     label: "Scene Title",
     next: "scene-description",
     placeholder: "INT. COFFEE SHOP - NIGHT",
+    theaterPlaceholder: "(SCENE 1)",
   },
   {
     id: DUAL,
@@ -57,6 +67,31 @@ const TYPES = [
 ];
 
 const TYPE_BY_ID = Object.fromEntries(TYPES.map((type) => [type.id, type]));
+
+// What a script is written for. Film is the default, and what every script
+// saved before there was a choice is. Theater scripts add act titles and lay
+// out scene titles and scene descriptions (stage directions) the stage way.
+const FILM = "film";
+const THEATER = "theater";
+
+function scriptKind(script) {
+  return script?.kind === THEATER ? THEATER : FILM;
+}
+
+// The line types a script of this kind offers, in Tab order.
+function typesFor(kind) {
+  return kind === THEATER ? TYPES : TYPES.filter((type) => !type.theaterOnly);
+}
+
+function placeholderFor(kind, type) {
+  const entry = TYPE_BY_ID[type];
+  return (kind === THEATER && entry.theaterPlaceholder) || entry.placeholder;
+}
+
+// Class that switches a page, and the line measurer, to a kind's layout.
+function kindClass(kind) {
+  return kind === THEATER ? "is-theater" : "is-film";
+}
 // Version 1 kept one script; it's read once to carry that script over.
 const STORAGE_KEY = "sketchy-script-editor-v1";
 // Every open script plus which one is showing: { activeScriptId, scripts }.
@@ -64,6 +99,7 @@ const SCRIPTS_KEY = "sketchy-scripts-v2";
 // The last deleted script, for Restore Backup: { title, author, lines }.
 const STORAGE_BACKUP_KEY = "sketchy-script-editor-v1-backup";
 const UNTITLED = "Untitled Screenplay";
+const UNTITLED_PLAY = "Untitled Play";
 const FAVICON_VERSION = "5";
 
 const initialLines = [];
@@ -78,11 +114,12 @@ const PX_PER_INCH = 96;
 const PAGE_CONTENT_HEIGHT = 9 * PX_PER_INCH; // 11in page minus 1in top and bottom margins
 const LINE_HEIGHT = 16; // 12pt Courier: 6 lines per inch
 const BLOCK_GAP = LINE_HEIGHT; // one blank line between screenplay elements
-const HEADER_HEIGHT = LINE_HEIGHT * 5; // title, blank, author, two blanks
 const HISTORY_LIMIT = 200;
 const HISTORY_PAUSE_MS = 1000;
 const HISTORY_BURST_MS = 3000;
 const MODAL_COLORS = ["new", "download", "copy", "import", "restore"];
+// Titles of the Theater / Film step, by the New Script choice that led to it.
+const KIND_STEP_TITLES = { blank: "Blank Script", upload: "Upload File", paste: "Paste Text" };
 
 // The How It Works list: keys to press, when (if it only applies sometimes),
 // and what happens.
@@ -93,7 +130,7 @@ const HELP_TIPS = [
   },
   {
     keys: ["Tab"],
-    text: "Cycle through text type: character, dialogue, scene description, parenthetical, scene title or dual dialogue.",
+    text: "Cycle through text type: character, dialogue, scene description, parenthetical, act title (theater scripts), scene title or dual dialogue.",
   },
   {
     keys: ["⌥↑", "⌥↓"],
@@ -106,6 +143,9 @@ const HELP_TIPS = [
 const UPLOAD_EXTENSIONS = [".txt", ".text", ".md", ".fountain", ".pdf"];
 const UPLOAD_ACCEPT = [...UPLOAD_EXTENSIONS, "text/plain", "application/pdf"].join(",");
 
+// Line types that always show in capitals.
+const UPPERCASE_TYPES = new Set(["scene-title", "character", "act-title"]);
+
 function cleanStoredText(type, text) {
   if (type === "parenthetical") return text.replace(/[()]/g, "");
   return text;
@@ -113,7 +153,7 @@ function cleanStoredText(type, text) {
 
 function editableText(line) {
   const cleaned = cleanStoredText(line.type, line.text);
-  if (line.type === "scene-title" || line.type === "character") return cleaned.toUpperCase();
+  if (UPPERCASE_TYPES.has(line.type)) return cleaned.toUpperCase();
   return cleaned;
 }
 
@@ -211,12 +251,19 @@ function dualPlainText(line) {
   return [speech(left, ""), speech(right, " ^")].filter(Boolean).join("\n\n");
 }
 
-function createBlankLines() {
-  return [{ id: crypto.randomUUID(), type: "scene-title", text: "" }];
+// A new script opens on its first heading: a scene title, or for a play the
+// first act's title.
+function createBlankLines(kind = FILM) {
+  return [{ id: crypto.randomUUID(), type: kind === THEATER ? "act-title" : "scene-title", text: "" }];
+}
+
+function untitledFor(kind) {
+  return kind === THEATER ? UNTITLED_PLAY : UNTITLED;
 }
 
 function createScript(fields = {}) {
-  return { id: crypto.randomUUID(), title: UNTITLED, author: "", lines: createBlankLines(), ...fields };
+  const kind = scriptKind(fields);
+  return { id: crypto.randomUUID(), title: untitledFor(kind), author: "", lines: createBlankLines(kind), ...fields, kind };
 }
 
 function isStoredScript(script) {
@@ -224,7 +271,7 @@ function isStoredScript(script) {
 }
 
 function scriptName(script) {
-  return script.title?.trim() || UNTITLED;
+  return script.title?.trim() || untitledFor(scriptKind(script));
 }
 
 // Saved scripts, newest format first: version 2's list, else version 1's
@@ -263,7 +310,7 @@ function freshHistory() {
 
 function displayText(line) {
   const cleaned = cleanStoredText(line.type, line.text);
-  if (line.type === "scene-title" || line.type === "character") return cleaned.toUpperCase();
+  if (UPPERCASE_TYPES.has(line.type)) return cleaned.toUpperCase();
   if (line.type === "parenthetical" && cleaned.trim()) return `(${cleaned})`;
   return cleaned;
 }
@@ -302,6 +349,8 @@ function groupBlocks(scriptLines) {
   return blocks;
 }
 
+const HEADING_TYPES = new Set(["act-title", "scene-title"]);
+
 // Splits lines into pages using measured line heights. Returns an array of
 // pages, each an array of { line, gapBefore }.
 function paginateLines(scriptLines, measuredHeights) {
@@ -310,13 +359,12 @@ function paginateLines(scriptLines, measuredHeights) {
   const pages = [];
   let page = [];
   let used = 0;
-  let capacity = PAGE_CONTENT_HEIGHT - HEADER_HEIGHT;
+  const capacity = PAGE_CONTENT_HEIGHT;
 
   function startNewPage() {
     pages.push(page);
     page = [];
     used = 0;
-    capacity = PAGE_CONTENT_HEIGHT;
   }
 
   function place(line, gapBefore) {
@@ -327,14 +375,23 @@ function paginateLines(scriptLines, measuredHeights) {
   blocks.forEach((block, blockIndex) => {
     let needed = block.lines.reduce((sum, line) => sum + heightOf(line), 0);
 
-    // Keep a scene heading with the start of whatever follows it.
-    const nextBlock = blocks[blockIndex + 1];
-    if (block.type === "scene-title" && nextBlock) {
-      needed += BLOCK_GAP + nextBlock.lines.slice(0, 2).reduce((sum, line) => sum + heightOf(line), 0);
+    // Keep a heading (an act title, a scene title, or both in a row) with
+    // the start of whatever follows it.
+    if (HEADING_TYPES.has(block.type)) {
+      let after = blockIndex + 1;
+      while (HEADING_TYPES.has(blocks[after]?.type)) {
+        needed += BLOCK_GAP + blocks[after].lines.reduce((sum, line) => sum + heightOf(line), 0);
+        after += 1;
+      }
+      if (blocks[after]) {
+        needed += BLOCK_GAP + blocks[after].lines.slice(0, 2).reduce((sum, line) => sum + heightOf(line), 0);
+      }
     }
 
     const gap = page.length > 0 ? BLOCK_GAP : 0;
-    if (page.length > 0 && used + gap + needed > capacity && needed <= PAGE_CONTENT_HEIGHT) {
+    // Each act of a play starts on a new page.
+    const startsAct = block.type === "act-title";
+    if (page.length > 0 && (startsAct || (used + gap + needed > capacity && needed <= PAGE_CONTENT_HEIGHT))) {
       startNewPage();
     }
 
@@ -358,21 +415,46 @@ function sheetLineClass(line, gapBefore) {
   return `sheet-line sheet-line--${line.type}${gapBefore ? " has-gap" : ""}`;
 }
 
+// The top margin of a script page: "Title by Author" in light gray at the
+// left and the page number at the right, on one line. The first page shows
+// neither, like the title page.
+function runningHeaderText(title, author) {
+  const name = title.trim();
+  const by = author.trim();
+  return [name, by && `by ${by}`].filter(Boolean).join(" ");
+}
+
+function PageHeader({ pageIndex, title, author }) {
+  if (pageIndex === 0) return null;
+  return (
+    <>
+      <div className="sheet-running-header">{runningHeaderText(title, author)}</div>
+      <div className="sheet-number">{pageIndex + 1}.</div>
+    </>
+  );
+}
+
 // Static, print-only copy of the on-screen pages. The editor's inputs don't
 // print reliably, so the PDF is rendered from plain text using the exact same
-// pagination and page geometry as the screen.
-function PrintScript({ title, author, pages }) {
+// pagination and page geometry as the screen. A title page comes first:
+// the title, "By" and the author, centered across and down the page.
+function PrintScript({ title, author, pages, kind }) {
   return (
     <div className="print-script" aria-hidden="true">
-      {pages.map((pageLines, pageIndex) => (
-        <div className="sheet print-sheet" key={`print-page-${pageIndex}`}>
-          {pageIndex > 0 && <div className="sheet-number">{pageIndex + 1}.</div>}
-          {pageIndex === 0 && (
-            <div className="sheet-header">
-              <div className="sheet-title">{title || " "}</div>
-              <div className="sheet-author">{author.trim() ? `by ${author.trim()}` : " "}</div>
-            </div>
+      <div className={`sheet print-sheet title-sheet ${kindClass(kind)}`}>
+        <div className="title-page">
+          <div className="title-page-title">{title.trim() || " "}</div>
+          {author.trim() && (
+            <>
+              <div className="title-page-by">By</div>
+              <div className="title-page-author">{author.trim()}</div>
+            </>
           )}
+        </div>
+      </div>
+      {pages.map((pageLines, pageIndex) => (
+        <div className={`sheet print-sheet ${kindClass(kind)}`} key={`print-page-${pageIndex}`}>
+          <PageHeader pageIndex={pageIndex} title={title} author={author} />
           {pageLines.map(({ line, gapBefore }) => (
             <div className={sheetLineClass(line, gapBefore)} key={line.id}>
               {line.type === DUAL ? (
@@ -410,9 +492,9 @@ function DualDialogueSheet({ line }) {
 }
 
 // Hidden copy of every line at page width, used to measure real line heights.
-function LineMeasurer({ lines, measureRef }) {
+function LineMeasurer({ lines, measureRef, kind }) {
   return (
-    <div className="line-measurer" ref={measureRef} aria-hidden="true">
+    <div className={`line-measurer ${kindClass(kind)}`} ref={measureRef} aria-hidden="true">
       {lines.map((line) => (
         <div className={sheetLineClass(line, false)} data-line-id={line.id} key={line.id}>
           {line.type === DUAL ? <DualDialogueSheet line={line} /> : sheetText(line) || " "}
@@ -437,7 +519,7 @@ function scriptToPlainText(scriptTitle, scriptAuthor, scriptLines) {
 }
 
 // Rich-text copy for word processors and docs: screenplay indents and spacing.
-function scriptToHtml(scriptTitle, scriptAuthor, scriptLines) {
+function scriptToHtml(scriptTitle, scriptAuthor, scriptLines, kind = FILM) {
   const font = "font-family:'Courier Prime','Courier New',Courier,monospace;font-size:12pt;line-height:1;";
   const typeStyle = {
     "scene-title": "",
@@ -445,14 +527,28 @@ function scriptToHtml(scriptTitle, scriptAuthor, scriptLines) {
     character: "text-align:center;",
     parenthetical: "margin-left:1.44in;margin-right:1.44in;",
     dialogue: "margin-left:1in;margin-right:1in;",
+    ...(kind === THEATER && {
+      "act-title": "text-align:center;font-weight:bold;text-decoration:underline;font-size:18pt;",
+      "scene-title": "text-align:center;font-weight:bold;font-size:14pt;",
+      "scene-description": "margin-left:1.125in;font-style:italic;",
+      character: "margin-left:2.5in;",
+      dialogue: "",
+    }),
   };
   const paragraph = (html, style) => `<p style="margin:0;${font}${style}">${html || "&nbsp;"}</p>`;
   const parts = [];
-  if (scriptTitle.trim()) parts.push(paragraph(escapeHtml(scriptTitle.trim()), "text-align:center;font-weight:bold;"));
-  if (scriptAuthor.trim()) parts.push(paragraph(escapeHtml(`by ${scriptAuthor.trim()}`), "text-align:center;margin-top:12pt;"));
-  groupBlocks(scriptLines).forEach((block) => {
+  // The title page: title, By, author, then a page break.
+  const titlePage = [scriptTitle.trim() && [scriptTitle.trim(), "font-weight:bold;"]];
+  if (scriptAuthor.trim()) titlePage.push(["By", "margin-top:12pt;"], [scriptAuthor.trim(), "margin-top:12pt;"]);
+  titlePage.filter(Boolean).forEach(([text, style], index, all) => {
+    const pageBreak = index === all.length - 1 ? "page-break-after:always;" : "";
+    parts.push(paragraph(escapeHtml(text), `text-align:center;${style}${pageBreak}`));
+  });
+  groupBlocks(scriptLines).forEach((block, blockIndex) => {
     block.lines.forEach((line, lineIndex) => {
-      const gap = lineIndex === 0 && parts.length > 0 ? "margin-top:12pt;" : "";
+      // Each act starts a new page, as on screen.
+      const actBreak = line.type === "act-title" && blockIndex > 0 ? "page-break-before:always;" : "";
+      const gap = actBreak || (lineIndex === 0 && parts.length > 0) ? `margin-top:12pt;${actBreak}` : "";
       if (line.type === DUAL) {
         const columns = Object.values(dualSides(line)).map(
           (side) =>
@@ -786,10 +882,22 @@ function looksUppercase(text) {
   return letters.length > 0 && letters === letters.toUpperCase();
 }
 
-function classifyLine(text, previousType) {
+// Play headings: "ACT TWO", "ACT 2", and "(SCENE 1)" or "SCENE 1".
+const actTitlePattern = /^ACT\s+(?:[A-Z]+|\d+)\b.{0,30}$/i;
+const theaterScenePattern = /^\(?\s*SCENE\s+(?:[A-Z]+|\d+)\b.{0,30}?\)?$/i;
+
+function classifyLine(text, previousType, kind = FILM) {
   const trimmed = text.trim();
   if (!trimmed) return null;
+  if (kind === THEATER && looksUppercase(trimmed)) {
+    if (actTitlePattern.test(trimmed)) return "act-title";
+    if (theaterScenePattern.test(trimmed)) return "scene-title";
+  }
   if (sceneHeadingPattern.test(trimmed)) return "scene-title";
+  // In a play, a "(...)" outside a speech is a stage direction, and so is
+  // one that opens here and closes on a later line.
+  const inSpeech = previousType === "character" || previousType === "parenthetical";
+  if (kind === THEATER && !inSpeech && trimmed.startsWith("(")) return "scene-description";
   if (/^\(.+\)$/.test(trimmed)) return "parenthetical";
   if (previousType === "character" || previousType === "parenthetical") return "dialogue";
   if (transitionPattern.test(trimmed)) return "scene-title";
@@ -858,7 +966,7 @@ function continuesWrappedLine(previous, sourceLine) {
 // Turns imported text into script lines. Blank lines separate elements.
 // With `joinWrappedLines` (PDFs), lines inside one paragraph that continue
 // the same element are joined back into it instead of becoming new lines.
-function parseScriptText(rawText, { joinWrappedLines = false } = {}) {
+function parseScriptText(rawText, { joinWrappedLines = false, kind = FILM } = {}) {
   const cleaned = rawText
     .replace(/\r/g, "")
     .replace(/[ \t]+\n/g, "\n")
@@ -884,7 +992,7 @@ function parseScriptText(rawText, { joinWrappedLines = false } = {}) {
     if (collectingRight && parsed.at(-1) === collectingRight) {
       const right = collectingRight.dual.right;
       // Lines right under the second speech (no blank line) are still part of it.
-      const type = classifyLine(sourceLine, continues || !right.text ? "character" : "dialogue");
+      const type = classifyLine(sourceLine, continues || !right.text ? "character" : "dialogue", kind);
       if (type === "dialogue" || type === "parenthetical") {
         right.text = !right.text ? sourceLine : joinWrappedLines ? joinWrapped(right.text, sourceLine) : `${right.text} ${sourceLine}`;
         continue;
@@ -927,7 +1035,7 @@ function parseScriptText(rawText, { joinWrappedLines = false } = {}) {
     // Still inside a speech (no blank line yet): more dialogue, or a
     // parenthetical, belongs to the speech, not to new description.
     const insideSpeech = continues && ["dialogue", "parenthetical"].includes(previous?.type);
-    const type = classifyLine(sourceLine, insideSpeech ? "character" : previous?.type);
+    const type = classifyLine(sourceLine, insideSpeech ? "character" : previous?.type, kind);
     if (!type) continue;
     parsed.push({
       id: crypto.randomUUID(),
@@ -1021,9 +1129,12 @@ async function extractPdfText(file) {
       })
       .filter((row) => row.text);
 
-    // Page numbers sit alone above or below the text; the editor adds its own.
-    if (pageRows.length && pageNumberPattern.test(pageRows[0].text)) pageRows.shift();
-    if (pageRows.length && pageNumberPattern.test(pageRows.at(-1).text)) pageRows.pop();
+    // Page numbers sit above or below the text, alone or at the end of a
+    // running header ("Title by Author ... 2."); the editor adds its own.
+    const isPageNumberRow = (row) =>
+      pageNumberPattern.test(row.text) || (row.segments.length > 1 && pageNumberPattern.test(row.segments.at(-1).text));
+    if (pageRows.length && isPageNumberRow(pageRows[0])) pageRows.shift();
+    if (pageRows.length && isPageNumberRow(pageRows.at(-1))) pageRows.pop();
 
     // One line apart is a wrapped element; more than that means a blank line
     // between elements, which the parser needs to tell them apart.
@@ -1097,8 +1208,12 @@ function App() {
   const [importText, setImportText] = useState("");
   const [status, setStatus] = useState("");
   const [isImporting, setIsImporting] = useState(false);
-  // Which modal is open: null | "help" | "delete-script" | "new-script" | "import-paste".
+  // Which modal is open: null | "help" | "delete-script" | "new-script" | "script-kind" | "import-paste".
   const [modal, setModal] = useState(null);
+  // What the Theater / Film step leads to: "blank" | "upload" | "paste".
+  const [kindStep, setKindStep] = useState("blank");
+  // Theater or film, for the script being pasted or uploaded.
+  const [importKind, setImportKind] = useState(FILM);
   // Each modal that opens takes the next theme button color, in sidebar order.
   const [modalColorIndex, setModalColorIndex] = useState(-1);
   const [isStorageHydrated, setIsStorageHydrated] = useState(false);
@@ -1189,9 +1304,11 @@ function App() {
 
     if (resize) {
       // Snap to whole lines so the editor matches the measured page layout.
+      // Theater act and scene titles use taller lines than the rest.
+      const lineHeight = parseFloat(getComputedStyle(element).lineHeight) || LINE_HEIGHT;
       element.style.height = "0px";
-      const rows = Math.max(1, Math.round(element.scrollHeight / LINE_HEIGHT));
-      element.style.height = `${rows * LINE_HEIGHT}px`;
+      const rows = Math.max(1, Math.round(element.scrollHeight / lineHeight));
+      element.style.height = `${rows * lineHeight}px`;
     }
 
     if (composingLineIdRef.current === lineId) {
@@ -1235,6 +1352,11 @@ function App() {
     favicon.href = faviconHref;
     document.head.append(favicon);
   }, []);
+
+  // Film or theater: fixed when the script is made, so it lives only on the
+  // script's entry in `scripts`.
+  const kind = scriptKind(scripts.find((script) => script.id === activeScriptId));
+  const lineTypes = typesFor(kind);
 
   const liveScripts = useMemo(
     () => scripts.map((script) => (script.id === activeScriptId ? { ...script, title, author, lines } : script)),
@@ -1290,14 +1412,14 @@ function App() {
   }
 
   // Adds a script as a new tab, after the current one or at the end, and shows it.
-  function openNewScript(fields, { afterCurrent = false } = {}) {
+  function openNewScript(fields, { afterCurrent = false, focus = !fields } = {}) {
     const script = createScript(fields);
     const index = liveScripts.findIndex((candidate) => candidate.id === activeScriptId);
     const next = [...liveScripts];
     next.splice(afterCurrent && index >= 0 ? index + 1 : next.length, 0, script);
     stashCurrentHistory();
     setScripts(next);
-    showScript(script, { focus: !fields });
+    showScript(script, { focus });
     setIsMenuOpen(false);
     return script;
   }
@@ -1306,8 +1428,9 @@ function App() {
   function duplicateScript() {
     openNewScript(
       {
-        title: `${title.trim() || UNTITLED} (Copy)`,
+        title: `${title.trim() || untitledFor(kind)} (Copy)`,
         author,
+        kind,
         lines: lines.map((line) => ({ ...line, id: crypto.randomUUID() })),
       },
       { afterCurrent: true },
@@ -1329,7 +1452,7 @@ function App() {
     const doomed = liveScripts[index];
     localStorage.setItem(
       STORAGE_BACKUP_KEY,
-      JSON.stringify({ title: doomed.title, author: doomed.author, lines: doomed.lines }),
+      JSON.stringify({ title: doomed.title, author: doomed.author, lines: doomed.lines, kind: scriptKind(doomed) }),
     );
     historiesRef.current.delete(id);
     const remaining = liveScripts.filter((script) => script.id !== id);
@@ -1360,9 +1483,10 @@ function App() {
         return;
       }
       const script = openNewScript({
-        title: parsed.title ?? UNTITLED,
+        title: parsed.title ?? untitledFor(scriptKind(parsed)),
         author: parsed.author ?? "",
         lines: parsed.lines,
+        kind: scriptKind(parsed),
       });
       flashStatus(`Restored "${scriptName(script)}" in a new tab.`);
     } catch {
@@ -2256,8 +2380,8 @@ function App() {
   }
 
   function cycleType(line) {
-    const index = TYPES.findIndex((type) => type.id === line.type);
-    changeLineType(line, TYPES[(index + 1) % TYPES.length].id);
+    const index = lineTypes.findIndex((type) => type.id === line.type);
+    changeLineType(line, lineTypes[(index + 1) % lineTypes.length].id);
   }
 
   // Changes a line's type, from Tab or the line type menu, keeping the caret
@@ -2591,7 +2715,7 @@ function App() {
   async function copyScriptToClipboard() {
     setIsMenuOpen(false);
     const text = scriptToPlainText(title, author, lines);
-    const html = scriptToHtml(title, author, lines);
+    const html = scriptToHtml(title, author, lines, kind);
 
     try {
       if (window.ClipboardItem && navigator.clipboard.write) {
@@ -2612,27 +2736,43 @@ function App() {
 
   // Imported scripts open in a new tab, named after the script's own title
   // header if it has one, else the file.
-  function applyImportedText(rawText, label = "text", importTitle = UNTITLED, parseOptions) {
-    const parsed = parseScriptText(rawText, parseOptions);
+  function applyImportedText(rawText, label = "text", importTitle, parseOptions = {}) {
+    const kindChoice = parseOptions.kind ?? FILM;
+    const parsed = parseScriptText(rawText, { ...parseOptions, kind: kindChoice });
     if (!parsed.lines.length) {
       flashStatus(`No editable text found in that ${label}.`);
       return false;
     }
 
-    openNewScript({ title: parsed.title || importTitle, author: parsed.author, lines: parsed.lines });
+    openNewScript({
+      title: parsed.title || importTitle || untitledFor(kindChoice),
+      author: parsed.author,
+      lines: parsed.lines,
+      kind: kindChoice,
+    });
     setImportText("");
     flashStatus(`Imported ${parsed.lines.length} lines from ${label} into a new tab.`);
     return true;
   }
 
-  function startBlankScript() {
-    closeModal();
-    openNewScript();
+  // Each New Script choice first asks Theater or Film.
+  function askScriptKind(step) {
+    setKindStep(step);
+    openModal("script-kind");
   }
 
-  function chooseFileToUpload() {
-    closeModal();
-    fileInputRef.current?.click();
+  function chooseScriptKind(chosenKind) {
+    if (kindStep === "blank") {
+      closeModal();
+      openNewScript({ kind: chosenKind }, { focus: true });
+    } else if (kindStep === "upload") {
+      setImportKind(chosenKind);
+      closeModal();
+      fileInputRef.current?.click();
+    } else {
+      setImportKind(chosenKind);
+      openModal("import-paste");
+    }
   }
 
   async function handleFileUpload(event) {
@@ -2645,7 +2785,7 @@ function App() {
     try {
       const isPdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
       const rawText = isPdf ? await extractPdfText(file) : await file.text();
-      applyImportedText(rawText, file.name, file.name.replace(/\.[^.]+$/, "") || UNTITLED, { joinWrappedLines: isPdf });
+      applyImportedText(rawText, file.name, file.name.replace(/\.[^.]+$/, ""), { joinWrappedLines: isPdf, kind: importKind });
     } catch (error) {
       flashStatus(`Could not import ${file.name}. ${error.message}`);
     } finally {
@@ -2937,7 +3077,7 @@ function App() {
               <p className="modal-copy">Bring in a script by pasting text or uploading a file, or start from a blank one. It opens in a new tab.</p>
 
               <div className="modal-choice-grid modal-choice-grid--three">
-                <button type="button" className="modal-choice" style={choiceStyle(0)} onClick={() => openModal("import-paste")}>
+                <button type="button" className="modal-choice" style={choiceStyle(0)} onClick={() => askScriptKind("paste")}>
                   <ClipboardPaste size={22} aria-hidden="true" />
                   Paste Text
                 </button>
@@ -2945,16 +3085,48 @@ function App() {
                   type="button"
                   className="modal-choice"
                   style={choiceStyle(1)}
-                  onClick={chooseFileToUpload}
+                  onClick={() => askScriptKind("upload")}
                   disabled={isImporting}
                 >
                   <FileUp size={22} aria-hidden="true" />
                   Upload File
                   <span className="modal-choice-hint">(this must be a {UPLOAD_EXTENSIONS.join(", ")} file)</span>
                 </button>
-                <button type="button" className="modal-choice" style={choiceStyle(2)} onClick={startBlankScript}>
+                <button type="button" className="modal-choice" style={choiceStyle(2)} onClick={() => askScriptKind("blank")}>
                   <FilePlus2 size={22} aria-hidden="true" />
                   Blank Script
+                </button>
+              </div>
+            </>,
+            { closeButton: true },
+          )}
+
+        {modal === "script-kind" &&
+          renderModal(
+            "script-kind-title",
+            <>
+              <h2 id="script-kind-title" className="modal-title">
+                {KIND_STEP_TITLES[kindStep]}
+              </h2>
+              <p className="modal-copy">
+                {kindStep === "blank" ? "Pick what you're writing." : "Pick what kind of script you're bringing in."} A
+                theater script adds act titles and lays out scenes and stage directions the stage way.
+              </p>
+
+              <div className="modal-choice-grid">
+                <button type="button" className="modal-choice" style={choiceStyle(0)} onClick={() => chooseScriptKind(THEATER)}>
+                  <Drama size={22} aria-hidden="true" />
+                  Theater
+                </button>
+                <button type="button" className="modal-choice" style={choiceStyle(1)} onClick={() => chooseScriptKind(FILM)}>
+                  <Clapperboard size={22} aria-hidden="true" />
+                  Film
+                </button>
+              </div>
+              <div className="modal-actions">
+                <button type="button" className="modal-button" onClick={() => openModal("new-script")}>
+                  <ArrowLeft size={16} aria-hidden="true" />
+                  Back
                 </button>
               </div>
             </>,
@@ -2966,7 +3138,7 @@ function App() {
             "import-paste-title",
             <>
               <h2 id="import-paste-title" className="modal-title">
-                Paste Script Text
+                {importKind === THEATER ? "Paste Theater Script Text" : "Paste Film Script Text"}
               </h2>
               <textarea
                 className="paste-box"
@@ -2977,7 +3149,7 @@ function App() {
                 autoFocus
               />
               <div className="modal-actions">
-                <button type="button" className="modal-button" onClick={() => openModal("new-script")}>
+                <button type="button" className="modal-button" onClick={() => askScriptKind("paste")}>
                   <ArrowLeft size={16} aria-hidden="true" />
                   Back
                 </button>
@@ -2985,7 +3157,7 @@ function App() {
                   type="button"
                   className="modal-button modal-button-primary"
                   onClick={() => {
-                    if (applyImportedText(importText, "pasted text")) closeModal();
+                    if (applyImportedText(importText, "pasted text", undefined, { kind: importKind })) closeModal();
                   }}
                   disabled={!importText.trim()}
                 >
@@ -3055,7 +3227,7 @@ function App() {
             </>,
           )}
 
-        <LineMeasurer lines={lines} measureRef={measureRef} />
+        <LineMeasurer lines={lines} measureRef={measureRef} kind={kind} />
 
         <div
           ref={pageStackRef}
@@ -3066,49 +3238,48 @@ function App() {
           onCut={(event) => handleRangeClipboard(event, { cut: true })}
           onPaste={handleRangePaste}
         >
-          {pages.map((pageLines, pageIndex) => (
-            <div className="sheet page" key={`page-${pageIndex}`} aria-label={`Screenplay page ${pageIndex + 1}`}>
-              {pageIndex > 0 && <div className="sheet-number">{pageIndex + 1}.</div>}
+          {/* The title page: title, "By" and author, centered on the page. */}
+          <div className={`sheet page title-sheet ${kindClass(kind)}`} aria-label="Title page">
+            <div className="title-page">
+              <input
+                className="screenplay-title title-page-title"
+                value={title}
+                onChange={(event) => setTitle(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === "ArrowDown") {
+                    event.preventDefault();
+                    const authorInput = document.getElementById("script-author");
+                    authorInput?.focus();
+                    const end = authorInput?.value.length ?? 0;
+                    authorInput?.setSelectionRange(end, end);
+                  }
+                }}
+                aria-label={kind === THEATER ? "Play title" : "Screenplay title"}
+              />
+              <div className="title-page-by">By</div>
+              <input
+                id="script-author"
+                className="author-input title-page-author"
+                value={author}
+                placeholder="Author name"
+                onChange={(event) => setAuthor(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === "ArrowDown") {
+                    event.preventDefault();
+                    focusNextScriptInput();
+                  } else if (event.key === "ArrowUp") {
+                    event.preventDefault();
+                    document.querySelector(".screenplay-title")?.focus();
+                  }
+                }}
+                aria-label="Author name"
+              />
+            </div>
+          </div>
 
-              {pageIndex === 0 && (
-                <div className="sheet-header screenplay-header">
-                  <input
-                    className="screenplay-title"
-                    value={title}
-                    onChange={(event) => setTitle(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === "ArrowDown") {
-                        event.preventDefault();
-                        const authorInput = document.getElementById("script-author");
-                        authorInput?.focus();
-                        const start = 3 + (author?.length ?? 0);
-                        authorInput?.setSelectionRange(start, start);
-                      }
-                    }}
-                    aria-label="Screenplay title"
-                  />
-                  <input
-                    id="script-author"
-                    className="author-input"
-                    value={author ? `by ${author}` : "by "}
-                    onChange={(event) => {
-                      const rawValue = event.target.value;
-                      const nextValue = rawValue.startsWith("by ") ? rawValue.slice(3) : rawValue;
-                      setAuthor(nextValue);
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter" || event.key === "ArrowDown") {
-                        event.preventDefault();
-                        focusNextScriptInput();
-                      } else if (event.key === "ArrowUp") {
-                        event.preventDefault();
-                        document.querySelector(".screenplay-title")?.focus();
-                      }
-                    }}
-                    aria-label="Author name"
-                  />
-                </div>
-              )}
+          {pages.map((pageLines, pageIndex) => (
+            <div className={`sheet page ${kindClass(kind)}`} key={`page-${pageIndex}`} aria-label={`Script page ${pageIndex + 1}`}>
+              <PageHeader pageIndex={pageIndex} title={title} author={author} />
 
               <div className="script-lines">
                 {pageLines.map(({ line, gapBefore }) => (
@@ -3175,7 +3346,7 @@ function App() {
 
                         {openLineTypeMenuId === line.id && (
                           <div className="line-type-menu" role="menu">
-                            {TYPES.map((type) => (
+                            {lineTypes.map((type) => (
                               <button
                                 key={type.id}
                                 type="button"
@@ -3248,10 +3419,11 @@ function App() {
                               className="line-input"
                               type="text"
                               value={editableText(line)}
-                              placeholder={completion ? "" : TYPE_BY_ID[line.type].placeholder}
+                              placeholder={completion ? "" : placeholderFor(kind, line.type)}
                               // Room for the suggested rest of the name, so typed text plus
                               // suggestion sit centered where the accepted name will be.
-                              style={completion ? { paddingRight: `${suffixWidth}px` } : undefined}
+                              // Theater names are left-aligned, so they need none.
+                              style={completion && kind !== THEATER ? { paddingRight: `${suffixWidth}px` } : undefined}
                               onFocus={() => handleLineFocus(line.id)}
                               onBlur={(event) => handleLineBlur(event, line.id)}
                               onChange={(event) => handleLineChange(event, line)}
@@ -3262,7 +3434,12 @@ function App() {
                             {completion && (
                               <span
                                 className="inline-completion-suffix"
-                                style={{ left: `calc(50% + ${(typedWidth - suffixWidth) / 2}px)` }}
+                                style={{
+                                  left:
+                                    kind === THEATER
+                                      ? `calc(2.5in + ${typedWidth}px)`
+                                      : `calc(50% + ${(typedWidth - suffixWidth) / 2}px)`,
+                                }}
                                 aria-hidden="true"
                               >
                                 {completion.suffix}
@@ -3276,7 +3453,7 @@ function App() {
                         ref={(element) => assignInputRef(line.id, element, true)}
                         className={line.styles?.length ? "is-formatted" : undefined}
                         value={editableText(line)}
-                        placeholder={TYPE_BY_ID[line.type].placeholder}
+                        placeholder={placeholderFor(kind, line.type)}
                         onFocus={() => handleLineFocus(line.id)}
                         onBlur={(event) => handleLineBlur(event, line.id)}
                         onChange={(event) => handleLineChange(event, line)}
@@ -3460,7 +3637,7 @@ function App() {
         )}
       </div>
 
-      <PrintScript title={title} author={author} pages={pages} />
+      <PrintScript title={title} author={author} pages={pages} kind={kind} />
     </main>
   );
 }
