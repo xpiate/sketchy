@@ -2654,9 +2654,17 @@ function App() {
     }
   }
 
-  const modalStyle = {
-    background: `var(--button-${MODAL_COLORS[((modalColorIndex % MODAL_COLORS.length) + MODAL_COLORS.length) % MODAL_COLORS.length]}-bg)`,
-  };
+  const modalTone = MODAL_COLORS[((modalColorIndex % MODAL_COLORS.length) + MODAL_COLORS.length) % MODAL_COLORS.length];
+  const modalStyle = { background: `var(--button-${modalTone}-bg)` };
+
+  // The New Script choices wear sidebar button colors. One that would match
+  // the dialog's own color (it changes each time) borrows a spare one.
+  const choiceTones = (() => {
+    const preferred = ["copy", "import", "new"];
+    const spare = MODAL_COLORS.filter((tone) => tone !== modalTone && !preferred.includes(tone));
+    return preferred.map((tone) => (tone === modalTone ? spare[0] : tone));
+  })();
+  const choiceStyle = (index) => ({ background: `var(--button-${choiceTones[index]}-bg)` });
 
   // One box of a dual dialogue line: a name (with the same ghost suggestion
   // as character lines) or a speech (with formatting drawn underneath).
@@ -2926,21 +2934,27 @@ function App() {
               <h2 id="new-script-title" className="modal-title">
                 New Script
               </h2>
-              <p className="modal-copy">Start from a blank script, or bring one in by pasting text or uploading a file. It opens in a new tab.</p>
+              <p className="modal-copy">Bring in a script by pasting text or uploading a file, or start from a blank one. It opens in a new tab.</p>
 
               <div className="modal-choice-grid modal-choice-grid--three">
-                <button type="button" className="modal-choice" onClick={startBlankScript}>
-                  <FilePlus2 size={22} aria-hidden="true" />
-                  Blank Script
-                </button>
-                <button type="button" className="modal-choice" onClick={() => openModal("import-paste")}>
+                <button type="button" className="modal-choice" style={choiceStyle(0)} onClick={() => openModal("import-paste")}>
                   <ClipboardPaste size={22} aria-hidden="true" />
                   Paste Text
                 </button>
-                <button type="button" className="modal-choice" onClick={chooseFileToUpload} disabled={isImporting}>
+                <button
+                  type="button"
+                  className="modal-choice"
+                  style={choiceStyle(1)}
+                  onClick={chooseFileToUpload}
+                  disabled={isImporting}
+                >
                   <FileUp size={22} aria-hidden="true" />
                   Upload File
                   <span className="modal-choice-hint">(this must be a {UPLOAD_EXTENSIONS.join(", ")} file)</span>
+                </button>
+                <button type="button" className="modal-choice" style={choiceStyle(2)} onClick={startBlankScript}>
+                  <FilePlus2 size={22} aria-hidden="true" />
+                  Blank Script
                 </button>
               </div>
             </>,
