@@ -1817,8 +1817,10 @@ textarea {
     display: none;
   }
 
+  /* The header's right end stands in for the sidebar's top, so the buttons
+     run right to left: New Script, the sidebar's first, sits rightmost. */
   .sidebar-actions {
-    flex-direction: row;
+    flex-direction: row-reverse;
     gap: 10px;
   }
 
