@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { ArrowLeft, CircleQuestionMark, Clapperboard, ClipboardPaste, Drama, ChevronDown, Copy, CopyPlus, Download, FileUp, GripVertical, Menu, Plus, Redo2, RefreshCw, FilePlus2, Undo2, X, Bold, Italic, Strikethrough } from "lucide-react";
+import { ArrowLeft, CircleQuestionMark, Clapperboard, ClipboardPaste, Drama, ChevronDown, Copy, CopyPlus, Download, FileUp, GripVertical, ListOrdered, Menu, Plus, Redo2, RefreshCw, FilePlus2, Undo2, X, Bold, Italic, Strikethrough } from "lucide-react";
 import "./styles.css";
 
 // TODO: don't autofill anything besides character
@@ -135,6 +135,11 @@ const HELP_TIPS = [
     keys: ["⌥↑", "⌥↓"],
     when: "or drag the ⋮⋮ handle",
     text: "Move a line, or the selected lines, to a new place in the script.",
+  },
+  {
+    keys: ["⌥↑", "⌥↓"],
+    when: "in the scene list, or drag a scene there",
+    text: "Move a whole scene (or act) in the script. Click a scene to jump to it.",
   },
   { keys: ["⌘B", "⌘I", "⌘⇧X"], text: "Bold, italic, strikethrough." },
   { keys: ["⌘Z", "⌘⇧Z"], text: "Undo and redo." },
@@ -347,7 +352,7 @@ function loadStoredScripts() {
 }
 
 function freshHistory() {
-  return { past: [], future: [], current: null, lastChange: 0, burstStart: 0, applying: false };
+  return { past: [], future: [], current: null, lastChange: 0, burstStart: 0, applying: false, lastTarget: null };
 }
 
 function displayText(line) {
@@ -392,6 +397,55 @@ function groupBlocks(scriptLines) {
 }
 
 const HEADING_TYPES = new Set(["act-title", "scene-title"]);
+
+// The scene list: one entry per act title and scene title, in script order.
+// A scene runs from its title up to the next heading; an act runs up to the
+// next act title. `start` and `end` are line indexes, end exclusive, so
+// moving an entry moves lines[start..end). Scenes are numbered from 1, and
+// in a play from 1 again in each act.
+function buildOutline(scriptLines) {
+  const entries = [];
+  let act = null;
+  let sceneNumber = 0;
+  scriptLines.forEach((line, index) => {
+    if (!HEADING_TYPES.has(line.type)) return;
+    if (line.type === "act-title") {
+      act = { id: line.id, type: line.type, start: index, number: null, inAct: false };
+      entries.push(act);
+      sceneNumber = 0;
+      return;
+    }
+    sceneNumber += 1;
+    entries.push({ id: line.id, type: line.type, start: index, number: sceneNumber, inAct: Boolean(act) });
+  });
+  entries.forEach((entry, entryIndex) => {
+    const later = entries.slice(entryIndex + 1);
+    const stop = entry.type === "act-title" ? later.find((other) => other.type === "act-title") : later[0];
+    entry.end = stop?.start ?? scriptLines.length;
+  });
+  return entries;
+}
+
+// Where an outline entry can land, as line indexes to go before: before any
+// heading (or, for an act, any act title), or at the very end. Every entry
+// covers the lines up to the next one, so landing before a scene title puts
+// a scene between two scenes, and before an act title at the end of the act
+// above.
+function outlineDropSlots(outline, entry, lineCount) {
+  const starts = outline
+    .filter((other) => entry.type === "scene-title" || other.type === "act-title")
+    .map((other) => other.start);
+  return [...starts, lineCount];
+}
+
+// The nearest scrolling box around an element, else the window.
+function scrollParent(element) {
+  for (let node = element?.parentElement; node; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if ((overflowY === "auto" || overflowY === "scroll") && node.scrollHeight > node.clientHeight) return node;
+  }
+  return null;
+}
 
 // Splits lines into pages using measured line heights. Returns an array of
 // pages, each an array of { line, gapBefore }.
@@ -1286,6 +1340,11 @@ function App() {
   // Lines being dragged to a new place: { ids, dropIndex }, where dropIndex is
   // the line index they'd land before (null while that would change nothing).
   const [lineDrag, setLineDrag] = useState(null);
+  // A scene (or act) being dragged in the scene list: { ids, dropIndex }, as
+  // lineDrag, with ids every line it takes along.
+  const [sceneDrag, setSceneDrag] = useState(null);
+  // The tablet header's scene list dropdown.
+  const [isSceneMenuOpen, setIsSceneMenuOpen] = useState(false);
   // The focused box of a dual dialogue line, as dualKey() gives it, or null.
   const [activeDualField, setActiveDualField] = useState(null);
   const inputRefs = useRef({});
@@ -1586,12 +1645,32 @@ function App() {
       return;
     }
 
+    // What was edited: the title, the author or the first line that changed.
+    // Typing moves on to something else: that starts its own step too, so one
+    // undo never takes back edits in two places.
+    const previous = history.current;
+    const target =
+      title !== previous.title
+        ? "title"
+        : author !== previous.author
+          ? "author"
+          : (lines.find((line, index) => line !== previous.lines[index])?.id ??
+            (lines.length !== previous.lines.length ? "lines" : null));
+    if (target === null && !history.isolateNext) {
+      history.current = snapshot;
+      return;
+    }
+
     const now = Date.now();
-    // Adding/removing a line or changing formatting is always its own step.
-    const structural = lines.length !== history.current.lines.length || history.isolateNext;
+    // Adding/removing/moving a line or changing formatting is always its own step.
+    const structural = lines.length !== previous.lines.length || history.isolateNext;
     history.isolateNext = false;
     const startsNewStep =
-      structural || now - history.lastChange > HISTORY_PAUSE_MS || now - history.burstStart > HISTORY_BURST_MS;
+      structural ||
+      target !== history.lastTarget ||
+      now - history.lastChange > HISTORY_PAUSE_MS ||
+      now - history.burstStart > HISTORY_BURST_MS;
+    history.lastTarget = structural ? null : target;
 
     if (startsNewStep) {
       history.past.push(history.current);
@@ -1622,6 +1701,7 @@ function App() {
     history.applying = true;
     history.current = snapshot;
     history.lastChange = 0;
+    history.lastTarget = null;
     setTitle(snapshot.title);
     setAuthor(snapshot.author);
     setLines(snapshot.lines);
@@ -2358,6 +2438,195 @@ function App() {
     window.addEventListener("keydown", handleKey, true);
   }
 
+  // The scene list: the headings with where each scene starts and ends.
+  const outline = useMemo(() => buildOutline(lines), [lines]);
+
+  // The page each heading is on, for the scene list (the title page isn't
+  // counted, as on the pages themselves).
+  const pageOfLine = useMemo(() => {
+    const result = new Map();
+    pages.forEach((pageLines, pageIndex) => {
+      pageLines.forEach(({ line }) => {
+        if (HEADING_TYPES.has(line.type)) result.set(line.id, pageIndex + 1);
+      });
+    });
+    return result;
+  }, [pages]);
+
+  // The scene (and act) the caret is in, to highlight in the list.
+  const currentOutlineIds = useMemo(() => {
+    const index = lines.findIndex((line) => line.id === activeId);
+    const ids = new Set();
+    if (index < 0) return ids;
+    const containing = outline.filter((entry) => entry.start <= index && index < entry.end);
+    containing.forEach((entry) => ids.add(entry.id));
+    return ids;
+  }, [outline, lines, activeId]);
+
+  // Moves a scene or act to land before lines[dropIndex], as one undo step.
+  function moveOutlineEntry(entry, dropIndex) {
+    if (dropIndex === null || (dropIndex >= entry.start && dropIndex <= entry.end)) return;
+    moveLines(
+      lines.slice(entry.start, entry.end).map((line) => line.id),
+      dropIndex,
+    );
+    // Show where it went, without taking focus from the list.
+    requestAnimationFrame(() => {
+      inputRefs.current[entry.id]?.scrollIntoView({ block: "center", behavior: "smooth" });
+    });
+  }
+
+  // Scrolls the script to a scene. With `focus`, the caret goes to the end
+  // of its title; phones only scroll, so the keyboard stays down.
+  function jumpToLine(lineId, { focus = true } = {}) {
+    const line = lines.find((candidate) => candidate.id === lineId);
+    if (!line) return;
+    setLineRange(null);
+    setOpenLineTypeMenuId(null);
+    setActiveId(line.id);
+    const element = inputRefs.current[line.id];
+    if (focus) {
+      aimCaretAtEnd(line);
+      if (element) restoreEditorFocus(line.id, element);
+      return;
+    }
+    composingLineIdRef.current = null;
+    editorSelectionRef.current = null;
+    if (document.activeElement?.closest?.(".script-line")) document.activeElement.blur();
+    element?.scrollIntoView({ block: "center" });
+  }
+
+  // A click that ends a drag in the scene list mustn't also jump to the scene.
+  const sceneClickBlockedRef = useRef(false);
+
+  function handleSceneClick(entry, place) {
+    if (sceneClickBlockedRef.current) {
+      sceneClickBlockedRef.current = false;
+      return;
+    }
+    const isTouch = window.matchMedia?.("(pointer: coarse)").matches;
+    setIsSceneMenuOpen(false);
+    setIsMenuOpen(false);
+    jumpToLine(entry.id, { focus: place === "panel" && !isTouch });
+  }
+
+  // Option+Up/Down on a scene in the list moves it past the scene above or
+  // below (an act past the act above or below).
+  function handleSceneKeyDown(event, entry) {
+    const isUp = event.key === "ArrowUp";
+    if (!event.altKey || event.metaKey || event.ctrlKey || (!isUp && event.key !== "ArrowDown")) return;
+    event.preventDefault();
+    const slots = outlineDropSlots(outline, entry, lines.length);
+    const dropIndex = isUp
+      ? slots.filter((slot) => slot < entry.start).at(-1)
+      : slots.find((slot) => slot > entry.end);
+    if (dropIndex === undefined) return;
+    const list = event.currentTarget.closest(".scene-list");
+    moveOutlineEntry(entry, dropIndex);
+    // Reordering the list can drop the button's focus; keep it.
+    requestAnimationFrame(() => {
+      list?.querySelector(`[data-entry-id="${entry.id}"] .scene-item-button`)?.focus({ preventScroll: true });
+    });
+  }
+
+  // Dragging a scene in the list. With a mouse the whole row drags once it
+  // moves a few pixels (a plain click jumps to the scene); on a touch screen
+  // the grip drags and the rest of the row scrolls the list. The nearest gap
+  // between scenes shows a bar, the list scrolls near its edges, and Escape
+  // cancels.
+  function startSceneDrag(event, entry) {
+    if (event.button !== 0) return;
+    const onGrip = Boolean(event.target.closest?.(".scene-grip"));
+    if (event.pointerType !== "mouse" && !onGrip) return;
+    const list = event.currentTarget.closest(".scene-list");
+    const scroller = scrollParent(list);
+    const ids = lines.slice(entry.start, entry.end).map((line) => line.id);
+    const slots = outlineDropSlots(outline, entry, lines.length);
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let pointerY = event.clientY;
+    let dragging = false;
+    let dropIndex = null;
+    let scrollTimer = null;
+
+    const findDropIndex = () => {
+      const rows = [...list.querySelectorAll(".scene-item[data-start]")];
+      let best = null;
+      for (const slot of slots) {
+        const row = rows.find((candidate) => Number(candidate.dataset.start) === slot);
+        const last = rows[rows.length - 1];
+        const y = row ? row.getBoundingClientRect().top : slot === lines.length && last ? last.getBoundingClientRect().bottom : null;
+        if (y === null) continue;
+        const distance = Math.abs(pointerY - y);
+        if (!best || distance < best.distance) best = { slot, distance };
+      }
+      dropIndex = best && (best.slot < entry.start || best.slot > entry.end) ? best.slot : null;
+      setSceneDrag((current) => (current && current.dropIndex !== dropIndex ? { ...current, dropIndex } : current));
+    };
+    const begin = () => {
+      dragging = true;
+      setSceneDrag({ ids, dropIndex: null });
+      scrollTimer = setInterval(() => {
+        const box = scroller?.getBoundingClientRect() ?? { top: 0, bottom: window.innerHeight };
+        const step = pointerY < box.top + 36 ? -10 : pointerY > box.bottom - 36 ? 10 : 0;
+        if (!step) return;
+        (scroller ?? window).scrollBy(0, step);
+        findDropIndex();
+      }, 16);
+    };
+    const handleMove = (moveEvent) => {
+      pointerY = moveEvent.clientY;
+      if (!dragging) {
+        if (Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 5) return;
+        begin();
+      }
+      moveEvent.preventDefault();
+      findDropIndex();
+    };
+    const finish = (drop) => {
+      clearInterval(scrollTimer);
+      window.removeEventListener("pointermove", handleMove);
+      window.removeEventListener("pointerup", handleUp);
+      window.removeEventListener("pointercancel", handleCancel);
+      window.removeEventListener("keydown", handleKey, true);
+      if (!dragging) return;
+      sceneClickBlockedRef.current = true;
+      // The click that follows pointerup (if any) comes right away.
+      setTimeout(() => {
+        sceneClickBlockedRef.current = false;
+      }, 0);
+      setSceneDrag(null);
+      if (drop) moveOutlineEntry(entry, dropIndex);
+    };
+    const handleUp = () => finish(true);
+    const handleCancel = () => finish(false);
+    const handleKey = (keyEvent) => {
+      if (keyEvent.key !== "Escape" || !dragging) return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      finish(false);
+    };
+    if (onGrip) {
+      // The grip drags straight away (on touch, before the page can scroll).
+      event.preventDefault();
+      begin();
+    }
+    window.addEventListener("pointermove", handleMove, { passive: false });
+    window.addEventListener("pointerup", handleUp);
+    window.addEventListener("pointercancel", handleCancel);
+    window.addEventListener("keydown", handleKey, true);
+  }
+
+  // Escape closes the tablet scene dropdown (unless a drag is using Escape).
+  useEffect(() => {
+    if (!isSceneMenuOpen) return undefined;
+    const handleKey = (event) => {
+      if (event.key === "Escape" && !event.defaultPrevented) setIsSceneMenuOpen(false);
+    };
+    window.addEventListener("keydown", handleKey);
+    return () => window.removeEventListener("keydown", handleKey);
+  }, [isSceneMenuOpen]);
+
   // The X beside the active line deletes the whole line and puts the caret at
   // the end of the line above (or the one below, for the first line). The only
   // line left in a script is cleared instead.
@@ -2441,9 +2710,12 @@ function App() {
     setOpenLineTypeMenuId(null);
     setActiveId(line.id);
     if (type !== DUAL && line.type !== DUAL) {
+      if (type === line.type) return;
       composingLineIdRef.current = line.id;
       const caret = endCaret(type, line.text);
       editorSelectionRef.current = { id: line.id, start: caret, end: caret };
+      // A type change is its own undo step, apart from the typing before it.
+      historyRef.current.isolateNext = true;
       updateLine(line.id, { type });
       return;
     }
@@ -2979,6 +3251,66 @@ function App() {
     );
   }
 
+  // The scene list: in the right-hand panel (a header dropdown on tablets)
+  // or in the phone menu. `place` is "panel" or "menu".
+  function renderSceneList(place) {
+    if (!outline.length) {
+      return (
+        <p className="scene-list-empty">
+          {kind === THEATER ? "Act and scene titles show up here." : "Scene titles show up here."}
+        </p>
+      );
+    }
+    const last = outline[outline.length - 1];
+    return (
+      <ol className={`scene-list scene-list--${place}`} aria-label="Scenes">
+        {outline.map((entry) => {
+          const line = lines[entry.start];
+          const name = cleanStoredText(line.type, line.text).trim().toUpperCase();
+          const fallback = entry.type === "act-title" ? "Untitled act" : "Untitled scene";
+          const page = pageOfLine.get(entry.id);
+          return (
+            <li
+              key={entry.id}
+              data-entry-id={entry.id}
+              data-start={entry.start}
+              className={[
+                "scene-item",
+                `scene-item--${entry.type}`,
+                entry.inAct && "is-in-act",
+                currentOutlineIds.has(entry.id) && "is-current",
+                sceneDrag?.ids.includes(entry.id) && "is-being-moved",
+                sceneDrag && sceneDrag.dropIndex === entry.start && "is-drop-before",
+                sceneDrag && sceneDrag.dropIndex === lines.length && entry === last && "is-drop-after",
+              ]
+                .filter(Boolean)
+                .join(" ")}
+            >
+              <button
+                type="button"
+                className="scene-item-button"
+                onPointerDown={(event) => startSceneDrag(event, entry)}
+                onClick={() => handleSceneClick(entry, place)}
+                onKeyDown={(event) => handleSceneKeyDown(event, entry)}
+                aria-current={currentOutlineIds.has(entry.id) && entry.type === "scene-title" ? "true" : undefined}
+                title={`${name || fallback}. Drag, or press Option+Up/Down, to move it.`}
+              >
+                <span className="scene-grip" aria-hidden="true">
+                  <GripVertical size={14} />
+                </span>
+                {entry.number !== null && <span className="scene-number">{entry.number}</span>}
+                <span className={`scene-name ${name ? "" : "is-untitled"}`}>{name || fallback}</span>
+                {page && <span className="scene-page">p. {page}</span>}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+    );
+  }
+
+  const sceneCount = outline.filter((entry) => entry.type === "scene-title").length;
+
   // Keeps focus (and the selection) in the script when a toolbar button is pressed.
   const keepEditorFocus = (event) => event.preventDefault();
 
@@ -2989,7 +3321,7 @@ function App() {
   ];
 
   return (
-    <main className={`app-shell theme-${theme} ${lineDrag ? "is-moving-lines" : ""}`}>
+    <main className={`app-shell theme-${theme} ${lineDrag || sceneDrag ? "is-moving-lines" : ""}`}>
       <aside className="sidebar" aria-label="Editor sidebar">
         <div className="brand">
           <SketchyMascot className="brand-mascot" />
@@ -3070,7 +3402,7 @@ function App() {
             onClick={undo}
             disabled={!historyState.canUndo}
             aria-label="undo"
-            data-tooltip="Undo"
+            data-tooltip="Undo ⌘Z"
           >
             <Undo2 size={18} aria-hidden="true" />
           </button>
@@ -3081,13 +3413,26 @@ function App() {
             onClick={redo}
             disabled={!historyState.canRedo}
             aria-label="redo"
-            data-tooltip="Redo"
+            data-tooltip="Redo ⌘⇧Z"
           >
             <Redo2 size={18} aria-hidden="true" />
           </button>
         </div>
 
         <div className="top-bar-end">
+          {/* Tablets: the scene list drops down from here. */}
+          <button
+            type="button"
+            className={`icon-action-button icon-action-button--scenes ${isSceneMenuOpen ? "is-pressed" : ""}`}
+            onMouseDown={keepEditorFocus}
+            onClick={() => setIsSceneMenuOpen((open) => !open)}
+            aria-label={isSceneMenuOpen ? "Close scenes" : "Open scenes"}
+            aria-expanded={isSceneMenuOpen}
+            aria-controls="scene-panel"
+            data-tooltip="Scenes"
+          >
+            <ListOrdered size={20} aria-hidden="true" />
+          </button>
           <button
             type="button"
             className="icon-action-button icon-action-button--help"
@@ -3523,6 +3868,25 @@ function App() {
         </div>
       </section>
 
+      {/* The scene list. Desktops show it down the right side; tablets drop
+          it down from the Scenes button in the header. */}
+      {isSceneMenuOpen && (
+        <button
+          type="button"
+          className="scene-panel-backdrop"
+          onMouseDown={keepEditorFocus}
+          onClick={() => setIsSceneMenuOpen(false)}
+          aria-label="Close scenes"
+        />
+      )}
+      <aside id="scene-panel" className={`scene-panel ${isSceneMenuOpen ? "is-open" : ""}`} aria-label="Scene list">
+        <div className="scene-panel-header">
+          <h2 className="scene-panel-title">Scenes</h2>
+          <span className="scene-panel-count">{sceneCount}</span>
+        </div>
+        <div className="scene-panel-body">{renderSceneList("panel")}</div>
+      </aside>
+
       <nav className="script-tabs" aria-label="Scripts">
         <div className="script-tab-list" role="tablist">
           {liveScripts.map((script) => (
@@ -3655,6 +4019,11 @@ function App() {
                     {label}
                   </button>
                 ))}
+              </div>
+
+              <div className="mobile-menu-section">
+                <div className="mobile-menu-heading">Scenes</div>
+                {renderSceneList("menu")}
               </div>
 
               <div className="mobile-menu-section">

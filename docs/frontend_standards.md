@@ -44,3 +44,14 @@ These use normal sentence case instead:
 
 - The app handles ⌘/Ctrl+B (bold), ⌘/Ctrl+I (italic), ⌘/Ctrl+Shift+X (strikethrough), ⌘/Ctrl+Z (undo) and ⌘/Ctrl+Shift+Z or Ctrl+Y (redo) itself and always calls `preventDefault`, so the browser's own action for that key (for example Safari's ⌘I "Email This Page") never runs.
 - Any new shortcut must do the same, and its toolbar button's tooltip shows the key (`Bold ⌘B`).
+
+## Undo And Redo
+
+- Every change to a script must be undoable. Change lines only through `setLines`, `setTitle` or `setAuthor`: the history effect in `src/main.jsx` records them.
+- Typing runs collapse into one step, but only while it stays in one place: moving on to another line, the title or the author starts a new step.
+- Anything else (adding, deleting, moving or reordering lines, changing a line's type, formatting) sets `historyRef.current.isolateNext = true` so it's one step of its own.
+
+## Scene List
+
+- Desktops show the scene list down the right side. Tablets drop it down from the Scenes button in the header, and phones list the scenes in the menu.
+- A scene is its scene title and every line up to the next scene or act title; an act is its act title and everything up to the next act title. Dragging (or ⌥↑/⌥↓) in the list moves those lines in the script through `moveLines`, as one undo step.
