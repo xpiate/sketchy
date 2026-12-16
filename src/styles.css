@@ -782,14 +782,6 @@ textarea {
   background: color-mix(in srgb, var(--button-restore-bg) 80%, white);
 }
 
-.icon-action-button--import {
-  background: var(--button-import-bg);
-}
-
-.icon-action-button--import:hover {
-  background: color-mix(in srgb, var(--button-import-bg) 80%, white);
-}
-
 .new-script-button {
   background: var(--button-new-bg);
 }
@@ -994,6 +986,16 @@ textarea {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 14px;
+}
+
+.modal-choice-grid--three {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+@media (max-width: 600px) {
+  .modal-choice-grid--three {
+    grid-template-columns: 1fr;
+  }
 }
 
 .modal-choice {
@@ -1728,10 +1730,6 @@ textarea {
   background: var(--button-copy-bg);
 }
 
-.mobile-menu-item--import .mobile-menu-item-icon {
-  background: var(--button-import-bg);
-}
-
 .mobile-menu-item--restore .mobile-menu-item-icon {
   background: var(--button-restore-bg);
 }
@@ -1819,8 +1817,10 @@ textarea {
     display: none;
   }
 
+  /* The header's right end stands in for the sidebar's top, so the buttons
+     run right to left: New Script, the sidebar's first, sits rightmost. */
   .sidebar-actions {
-    flex-direction: row;
+    flex-direction: row-reverse;
     gap: 10px;
   }
 

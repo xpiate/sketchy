@@ -883,9 +883,10 @@ function parseScriptText(rawText, { joinWrappedLines = false } = {}) {
   for (const { text: sourceLine, continues } of entries) {
     if (collectingRight && parsed.at(-1) === collectingRight) {
       const right = collectingRight.dual.right;
-      const type = classifyLine(sourceLine, right.text ? "dialogue" : "character");
+      // Lines right under the second speech (no blank line) are still part of it.
+      const type = classifyLine(sourceLine, continues || !right.text ? "character" : "dialogue");
       if (type === "dialogue" || type === "parenthetical") {
-        right.text = [right.text, sourceLine].filter(Boolean).join(" ");
+        right.text = !right.text ? sourceLine : joinWrappedLines ? joinWrapped(right.text, sourceLine) : `${right.text} ${sourceLine}`;
         continue;
       }
     }
@@ -941,6 +942,47 @@ function parseScriptText(rawText, { joinWrappedLines = false } = {}) {
 // A page number printed in a page's top or bottom margin: "2.", "2", "Page 2 of 9".
 const pageNumberPattern = /^(?:page\s+)?\d+\.?(?:\s+of\s+\d+)?$/i;
 
+// Splits one printed row (its pieces sorted left to right) into the runs of
+// text a wide gap separates, as the two columns of dual dialogue are. Inside
+// a run, pieces only get a space between them where the page shows a gap, so
+// a word split into two pieces stays whole.
+function rowSegments(items) {
+  const segments = [];
+  items.forEach((item, index) => {
+    const before = items[index - 1];
+    const gap = before ? item.x - (before.x + before.width) : 0;
+    const segment = segments.at(-1);
+    if (!before || gap > item.size * 1.5) {
+      segments.push({ x: item.x, end: item.x + item.width, text: item.text });
+      return;
+    }
+    segment.text += gap > item.size * 0.2 ? ` ${item.text}` : item.text;
+    segment.end = item.x + item.width;
+  });
+  return segments
+    .map((segment) => ({ ...segment, text: segment.text.replace(/\s+/g, " ").trim() }))
+    .filter((segment) => segment.text);
+}
+
+// Dual dialogue prints as two names side by side, then each speech in its
+// own column. Reads one starting at `index` into Fountain's form (the second
+// name marked "^"), which the parser already turns into a dual dialogue line.
+function readDualDialogue(pageRows, index, wrapsFrom) {
+  const names = pageRows[index].segments;
+  if (names.length !== 2 || !names.every((name) => looksUppercase(name.text))) return null;
+
+  // Halfway between the two centered names is the line between the columns.
+  const middle = names.reduce((sum, name) => sum + (name.x + name.end) / 2, 0) / 2;
+  const left = [names[0].text];
+  const right = [`${names[1].text} ^`];
+  let end = index + 1;
+  while (end < pageRows.length && wrapsFrom(end)) {
+    for (const segment of pageRows[end].segments) (segment.x < middle ? left : right).push(segment.text);
+    end += 1;
+  }
+  return { text: `${left.join("\n")}\n\n${right.join("\n")}`, end };
+}
+
 async function extractPdfText(file) {
   const pdfjsLib = await import("pdfjs-dist");
   const pdfWorker = await import("pdfjs-dist/build/pdf.worker.mjs?url");
@@ -973,19 +1015,9 @@ async function extractPdfText(file) {
 
     const pageRows = rows
       .map((row) => {
-        const sorted = row.items.sort((a, b) => a.x - b.x);
-        // Pieces of one row only get a space between them where the page
-        // shows a gap, so a word split into two pieces stays whole.
-        const text = sorted
-          .map((item, index) => {
-            const before = sorted[index - 1];
-            const gap = before ? item.x - (before.x + before.width) : 0;
-            return before && gap > item.size * 0.2 ? ` ${item.text}` : item.text;
-          })
-          .join("")
-          .replace(/\s+/g, " ")
-          .trim();
-        return { y: row.y, size: Math.max(...sorted.map((item) => item.size)), text };
+        const segments = rowSegments(row.items.sort((a, b) => a.x - b.x));
+        const text = segments.map((segment) => segment.text).join(" ");
+        return { y: row.y, size: Math.max(...row.items.map((item) => item.size)), segments, text };
       })
       .filter((row) => row.text);
 
@@ -995,15 +1027,15 @@ async function extractPdfText(file) {
 
     // One line apart is a wrapped element; more than that means a blank line
     // between elements, which the parser needs to tell them apart.
-    pages.push(
-      pageRows
-        .map((row, index) => {
-          if (index === 0) return row.text;
-          const gap = pageRows[index - 1].y - row.y;
-          return `${gap > row.size * 1.5 ? "\n\n" : "\n"}${row.text}`;
-        })
-        .join(""),
-    );
+    const wrapsFrom = (index) => index > 0 && pageRows[index - 1].y - pageRows[index].y <= pageRows[index].size * 1.5;
+    const parts = [];
+    for (let index = 0; index < pageRows.length; ) {
+      const separator = index === 0 ? "" : wrapsFrom(index) ? "\n" : "\n\n";
+      const dual = readDualDialogue(pageRows, index, wrapsFrom);
+      parts.push(`${separator}${dual ? dual.text : pageRows[index].text}`);
+      index = dual ? dual.end : index + 1;
+    }
+    pages.push(parts.join(""));
   }
 
   return pages.join("\n\n");
@@ -1065,7 +1097,7 @@ function App() {
   const [importText, setImportText] = useState("");
   const [status, setStatus] = useState("");
   const [isImporting, setIsImporting] = useState(false);
-  // Which modal is open: null | "help" | "delete-script" | "import-choice" | "import-paste".
+  // Which modal is open: null | "help" | "delete-script" | "new-script" | "import-paste".
   const [modal, setModal] = useState(null);
   // Each modal that opens takes the next theme button color, in sidebar order.
   const [modalColorIndex, setModalColorIndex] = useState(-1);
@@ -2593,6 +2625,11 @@ function App() {
     return true;
   }
 
+  function startBlankScript() {
+    closeModal();
+    openNewScript();
+  }
+
   function chooseFileToUpload() {
     closeModal();
     fileInputRef.current?.click();
@@ -2617,9 +2654,17 @@ function App() {
     }
   }
 
-  const modalStyle = {
-    background: `var(--button-${MODAL_COLORS[((modalColorIndex % MODAL_COLORS.length) + MODAL_COLORS.length) % MODAL_COLORS.length]}-bg)`,
-  };
+  const modalTone = MODAL_COLORS[((modalColorIndex % MODAL_COLORS.length) + MODAL_COLORS.length) % MODAL_COLORS.length];
+  const modalStyle = { background: `var(--button-${modalTone}-bg)` };
+
+  // The New Script choices wear sidebar button colors. One that would match
+  // the dialog's own color (it changes each time) borrows a spare one.
+  const choiceTones = (() => {
+    const preferred = ["copy", "import", "new"];
+    const spare = MODAL_COLORS.filter((tone) => tone !== modalTone && !preferred.includes(tone));
+    return preferred.map((tone) => (tone === modalTone ? spare[0] : tone));
+  })();
+  const choiceStyle = (index) => ({ background: `var(--button-${choiceTones[index]}-bg)` });
 
   // One box of a dual dialogue line: a name (with the same ghost suggestion
   // as character lines) or a speech (with formatting drawn underneath).
@@ -2766,7 +2811,7 @@ function App() {
             <button
               type="button"
               className="new-script-button"
-              onClick={() => openNewScript()}
+              onClick={() => openModal("new-script")}
               aria-label="New script"
               data-tooltip="New Script"
             >
@@ -2791,16 +2836,6 @@ function App() {
               data-tooltip="Copy Script"
             >
               <Copy size={18} aria-hidden="true" />
-            </button>
-
-            <button
-              type="button"
-              className="icon-action-button icon-action-button--import"
-              onClick={() => openModal("import-choice")}
-              aria-label="upload script"
-              data-tooltip="Upload Script"
-            >
-              <FilePlus2 size={18} aria-hidden="true" />
             </button>
 
             <button
@@ -2892,24 +2927,34 @@ function App() {
       />
 
       <section className="desk" ref={deskRef}>
-        {modal === "import-choice" &&
+        {modal === "new-script" &&
           renderModal(
-            "import-choice-title",
+            "new-script-title",
             <>
-              <h2 id="import-choice-title" className="modal-title">
-                Upload A Script
+              <h2 id="new-script-title" className="modal-title">
+                New Script
               </h2>
-              <p className="modal-copy">Paste script text, or upload a script file. It opens as a new script.</p>
+              <p className="modal-copy">Bring in a script by pasting text or uploading a file, or start from a blank one. It opens in a new tab.</p>
 
-              <div className="modal-choice-grid">
-                <button type="button" className="modal-choice" onClick={() => openModal("import-paste")}>
+              <div className="modal-choice-grid modal-choice-grid--three">
+                <button type="button" className="modal-choice" style={choiceStyle(0)} onClick={() => openModal("import-paste")}>
                   <ClipboardPaste size={22} aria-hidden="true" />
                   Paste Text
                 </button>
-                <button type="button" className="modal-choice" onClick={chooseFileToUpload} disabled={isImporting}>
+                <button
+                  type="button"
+                  className="modal-choice"
+                  style={choiceStyle(1)}
+                  onClick={chooseFileToUpload}
+                  disabled={isImporting}
+                >
                   <FileUp size={22} aria-hidden="true" />
                   Upload File
                   <span className="modal-choice-hint">(this must be a {UPLOAD_EXTENSIONS.join(", ")} file)</span>
+                </button>
+                <button type="button" className="modal-choice" style={choiceStyle(2)} onClick={startBlankScript}>
+                  <FilePlus2 size={22} aria-hidden="true" />
+                  Blank Script
                 </button>
               </div>
             </>,
@@ -2932,7 +2977,7 @@ function App() {
                 autoFocus
               />
               <div className="modal-actions">
-                <button type="button" className="modal-button" onClick={() => openModal("import-choice")}>
+                <button type="button" className="modal-button" onClick={() => openModal("new-script")}>
                   <ArrowLeft size={16} aria-hidden="true" />
                   Back
                 </button>
@@ -3274,7 +3319,7 @@ function App() {
           ))}
         </div>
         <div className="script-tab-actions">
-          <button type="button" className="script-tab-action" onClick={() => openNewScript()}>
+          <button type="button" className="script-tab-action" onClick={() => openModal("new-script")}>
             <Plus size={15} aria-hidden="true" />
             New
           </button>
@@ -3345,19 +3390,18 @@ function App() {
 
               <div className="mobile-menu-section">
                 {[
-                  { label: "New Script", Icon: Plus, onClick: () => openNewScript(), tone: "new" },
+                  {
+                    label: "New Script",
+                    Icon: Plus,
+                    onClick: () => {
+                      setIsMenuOpen(false);
+                      openModal("new-script");
+                    },
+                    tone: "new",
+                  },
                   { label: "Duplicate Script", Icon: CopyPlus, onClick: duplicateScript, tone: "new" },
                   { label: "Download PDF", Icon: Download, onClick: downloadPdf, tone: "download" },
                   { label: "Copy Script", Icon: Copy, onClick: copyScriptToClipboard, tone: "copy" },
-                  {
-                    label: "Upload Script",
-                    Icon: FilePlus2,
-                    onClick: () => {
-                      setIsMenuOpen(false);
-                      openModal("import-choice");
-                    },
-                    tone: "import",
-                  },
                   { label: "Restore Backup", Icon: RefreshCw, onClick: restoreBackupScript, tone: "restore" },
                   {
                     label: "How It Works",
