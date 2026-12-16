@@ -169,9 +169,10 @@ textarea {
 
 .app-shell {
   --sidebar-width: 132px;
+  --scene-panel-width: 232px;
   --desk-pad-x: clamp(24px, 4vw, 56px);
   display: grid;
-  grid-template-columns: var(--sidebar-width) minmax(0, 1fr);
+  grid-template-columns: var(--sidebar-width) minmax(0, 1fr) var(--scene-panel-width);
   min-height: 100vh;
 }
 
@@ -566,10 +567,15 @@ textarea {
   display: none;
 }
 
+/* Shrink the pages to fit a narrow desk (--page-zoom is set in main.jsx). */
+.page-stack {
+  zoom: var(--page-zoom, 1);
+}
+
 .desk-status-list {
   position: fixed;
   top: 82px;
-  right: 16px;
+  right: calc(var(--scene-panel-width) + 16px);
   z-index: 6;
   display: grid;
   gap: 6px;
@@ -591,7 +597,7 @@ textarea {
 .top-bar {
   position: fixed;
   top: 16px;
-  right: 16px;
+  right: calc(var(--scene-panel-width) + 16px);
   z-index: 6;
   display: flex;
   align-items: center;
@@ -1609,7 +1615,7 @@ textarea {
 /* Script tabs along the bottom: one per script, plus New and Duplicate. */
 .script-tabs {
   position: fixed;
-  right: 0;
+  right: var(--scene-panel-width);
   bottom: 0;
   left: var(--sidebar-width);
   z-index: 6;
@@ -1719,6 +1725,252 @@ textarea {
 .script-tab-action:hover {
   transform: translate(-1px, -1px);
   box-shadow: 3px 3px 0 var(--shadow-color);
+}
+
+/* The scene list: a column down the right side, the sidebar's mirror. The
+   tablet header drops it down from a button, and phones list the scenes in
+   their menu. */
+.icon-action-button--scenes,
+.scene-panel-backdrop {
+  display: none;
+}
+
+.scene-panel {
+  position: sticky;
+  top: 0;
+  z-index: 7;
+  align-self: start;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  height: 100dvh;
+  min-width: 0;
+  padding: 18px 12px;
+  color: var(--text-color);
+  background: var(--sidebar-bg);
+  background-size: var(--sidebar-bg-size);
+  border-left: 3px solid var(--border-color);
+  box-shadow: inset 7px 0 0 rgba(255, 255, 255, 0.35);
+}
+
+/* The same leather cover and gold-tooled border as the sidebar. */
+.app-shell.theme-boring .scene-panel {
+  isolation: isolate;
+  box-shadow:
+    inset 0 0 40px rgba(0, 0, 0, 0.55),
+    inset 10px 0 14px -6px rgba(0, 0, 0, 0.5);
+}
+
+.app-shell.theme-boring .scene-panel::before {
+  content: "";
+  position: absolute;
+  inset: 8px;
+  z-index: -1;
+  border: 1px solid rgba(201, 168, 98, 0.55);
+  border-radius: 4px;
+  outline: 1px solid rgba(201, 168, 98, 0.3);
+  outline-offset: 3px;
+  pointer-events: none;
+}
+
+.scene-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 2px 12px;
+}
+
+.scene-panel-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+}
+
+.app-shell.theme-boring .scene-panel-title {
+  color: #f1e4c4;
+}
+
+.scene-panel-count {
+  min-width: 26px;
+  padding: 2px 8px;
+  background: var(--surface-color);
+  border: 2px solid var(--border-color);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 800;
+  text-align: center;
+}
+
+.scene-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* Room for the bars that show where a dragged scene lands. */
+  padding: 4px 4px 8px;
+  margin: 0 -4px;
+  scrollbar-width: thin;
+}
+
+.scene-list-empty {
+  margin: 0;
+  padding: 10px;
+  color: var(--muted-color);
+  background: color-mix(in srgb, var(--surface-color) 85%, transparent);
+  border: 2px dashed color-mix(in srgb, var(--border-color) 45%, transparent);
+  border-radius: 8px;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.scene-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.scene-item {
+  position: relative;
+  min-width: 0;
+}
+
+.scene-item.is-in-act {
+  margin-left: 14px;
+}
+
+.scene-item-button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 8px 5px 2px;
+  color: var(--text-color);
+  background: var(--surface-alt);
+  border: 2px solid var(--border-color);
+  border-radius: 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.scene-item-button:hover {
+  background: var(--surface-strong);
+}
+
+.scene-item-button:focus-visible {
+  outline: 3px solid var(--accent-color);
+  outline-offset: 1px;
+}
+
+.scene-item--act-title .scene-item-button {
+  background: var(--surface-color);
+  font-weight: 900;
+  letter-spacing: 0.03em;
+}
+
+.scene-item.is-current > .scene-item-button {
+  background: var(--accent-4);
+  box-shadow: 2px 2px 0 var(--shadow-color);
+}
+
+.scene-grip {
+  display: grid;
+  flex: none;
+  width: 18px;
+  height: 22px;
+  place-items: center;
+  border-radius: 5px;
+  opacity: 0.45;
+  cursor: grab;
+  touch-action: none;
+}
+
+.scene-item-button:hover .scene-grip {
+  opacity: 0.9;
+}
+
+.scene-number {
+  flex: none;
+  min-width: 20px;
+  padding: 1px 4px;
+  background: var(--surface-color);
+  border: 1.5px solid var(--border-color);
+  border-radius: 5px;
+  font-size: 0.68rem;
+  font-weight: 900;
+  text-align: center;
+}
+
+/* Up to two lines, then an ellipsis; the tooltip has the whole title. */
+.scene-name {
+  display: -webkit-box;
+  flex: 1;
+  overflow: hidden;
+  min-width: 0;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
+.scene-name.is-untitled {
+  color: var(--muted-color);
+  font-family: inherit;
+  font-style: italic;
+  font-weight: 600;
+}
+
+.scene-page {
+  flex: none;
+  color: var(--muted-color);
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.scene-item.is-being-moved {
+  opacity: 0.4;
+}
+
+/* Where a dragged scene will land. */
+.scene-item.is-drop-before::before,
+.scene-item.is-drop-after::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 3px;
+  background: var(--accent-color);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.scene-item.is-drop-before::before {
+  top: -5px;
+}
+
+.scene-item.is-drop-after::after {
+  bottom: -5px;
+}
+
+/* In the phone menu the rows sit on the menu's own surface. */
+.scene-list--menu .scene-item-button {
+  min-height: 40px;
+  font-size: 0.85rem;
+}
+
+.scene-list--menu .scene-grip {
+  width: 28px;
+  height: 30px;
 }
 
 /* The phone menu; hidden until the phone layout below shows it. */
@@ -1880,6 +2132,13 @@ textarea {
   justify-self: start;
 }
 
+/* Small desktops: a narrower scene list leaves the pages more room. */
+@media screen and (min-width: 1024px) and (max-width: 1279px) {
+  .app-shell {
+    --scene-panel-width: 200px;
+  }
+}
+
 /* Tablets: the sidebar becomes a header row (icon, then the
    action buttons) with the theme toggle on its right. Formatting, undo and
    redo sit in a second row on the right, over the desk, which scrolls under
@@ -1887,6 +2146,7 @@ textarea {
 @media screen and (min-width: 601px) and (max-width: 1023px) {
   .app-shell {
     --sidebar-width: 0px;
+    --scene-panel-width: 0px;
     --desk-pad-x: 16px;
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-rows: auto minmax(0, 1fr) auto;
@@ -1979,9 +2239,58 @@ textarea {
     top: 146px;
   }
 
-  /* Shrink the pages to fit a narrow screen (--page-zoom is set in main.jsx). */
-  .page-stack {
-    zoom: var(--page-zoom, 1);
+  /* The Scenes button sits at the left of the header's right end, and the
+     scene list drops down under it, over the desk. */
+  .icon-action-button--scenes {
+    display: grid;
+    width: 44px;
+    height: 44px;
+    background: var(--surface-color);
+  }
+
+  .icon-action-button--scenes:hover,
+  .icon-action-button--scenes.is-pressed {
+    background: var(--accent-4);
+  }
+
+  .icon-action-button--scenes[data-tooltip]:hover::after {
+    top: calc(100% + 8px);
+    transform: translateX(-50%);
+  }
+
+  .scene-panel-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 18;
+    display: block;
+    padding: 0;
+    background: rgba(37, 29, 43, 0.3);
+    border: 0;
+  }
+
+  .scene-panel {
+    position: fixed;
+    top: 80px;
+    right: 12px;
+    z-index: 20;
+    display: none;
+    width: min(340px, calc(100vw - 24px));
+    height: auto;
+    max-height: calc(100dvh - 100px);
+    padding: 14px;
+    border: 3px solid var(--border-color);
+    border-radius: 12px;
+    box-shadow: 4px 4px 0 var(--shadow-color);
+  }
+
+  .app-shell.theme-boring .scene-panel {
+    box-shadow:
+      inset 0 0 40px rgba(0, 0, 0, 0.55),
+      4px 4px 0 var(--shadow-color);
+  }
+
+  .scene-panel.is-open {
+    display: flex;
   }
 
   /* The script tabs are the bottom row of the grid, under the desk. */
@@ -1998,10 +2307,13 @@ textarea {
 @media screen and (max-width: 600px) {
   .app-shell {
     --sidebar-width: 0px;
+    --scene-panel-width: 0px;
     display: block;
   }
 
   .top-bar,
+  .scene-panel,
+  .scene-panel-backdrop,
   .script-tabs,
   .sidebar-meta,
   .brand > div {
@@ -2049,7 +2361,6 @@ textarea {
 
   .page-stack {
     gap: 16px;
-    zoom: var(--page-zoom, 1);
   }
 
   .desk-status-list {
