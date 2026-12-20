@@ -802,6 +802,31 @@ function wordAt(text, caret) {
   return end > start ? [start, end] : null;
 }
 
+// Opens the line type menu below its toggle, or above it when the bottom of
+// the window (or the script tabs pinned there) would cut it off. The desk grows
+// with the pages, so scrolling can't bring a menu that hangs past them into
+// view. If neither side has room it takes the roomier one and scrolls inside.
+const MENU_GAP = 4;
+const MENU_EDGE_MARGIN = 8;
+function placeLineTypeMenu(menu) {
+  if (!menu) return;
+  delete menu.dataset.placement;
+  menu.style.maxHeight = "";
+
+  const anchor = menu.parentElement.getBoundingClientRect();
+  const height = menu.offsetHeight;
+  const tabs = document.querySelector(".script-tabs")?.getBoundingClientRect();
+  const bottomEdge = Math.min(window.innerHeight, tabs?.height ? tabs.top : Infinity) - MENU_EDGE_MARGIN;
+  const spaceBelow = bottomEdge - (anchor.bottom + MENU_GAP);
+  const spaceAbove = anchor.top - MENU_GAP - MENU_EDGE_MARGIN;
+  if (height <= spaceBelow) return;
+
+  const opensAbove = height <= spaceAbove || spaceAbove > spaceBelow;
+  if (opensAbove) menu.dataset.placement = "above";
+  const space = opensAbove ? spaceAbove : spaceBelow;
+  if (height > space) menu.style.maxHeight = `${Math.max(space, 0)}px`;
+}
+
 // Width of text in the screenplay font, for placing the ghost name suggestion.
 const SCRIPT_FONT = `${LINE_HEIGHT}px "Courier Prime", "Courier New", Courier, monospace`;
 let textMeasureContext = null;
@@ -2314,8 +2339,118 @@ function App() {
     return () => element.removeEventListener("beforeinput", handleBeforeInput);
   }, []);
 
+  // The lines the copy button takes: the whole selection across lines if
+  // `line` is in it; for a line of a speech, the whole speech (character name,
+  // parentheticals and dialogue); otherwise just `line`.
+  function linesToCopy(line) {
+    const index = lines.findIndex((candidate) => candidate.id === line.id);
+    if (orderedRange && index >= orderedRange.startIndex && index <= orderedRange.endIndex) {
+      return lines.slice(orderedRange.startIndex, orderedRange.endIndex + 1);
+    }
+    const isSpeechPart = (candidate) => candidate?.type === "parenthetical" || candidate?.type === "dialogue";
+    if (line.type !== "character" && !isSpeechPart(line)) return [line];
+    let start = index;
+    while (line.type !== "character" && isSpeechPart(lines[start - 1])) start -= 1;
+    if (lines[start - 1]?.type === "character" && line.type !== "character") start -= 1;
+    let end = index;
+    while (isSpeechPart(lines[end + 1])) end += 1;
+    return lines.slice(start, end + 1);
+  }
+
+  // The copy button: puts the block on the clipboard as text (and screenplay
+  // rich text), and remembers its lines so pasting that text back into the
+  // script brings back the same lines, types and formatting included.
+  const copiedBlockRef = useRef(null);
+  async function copyBlock(line) {
+    setOpenLineTypeMenuId(null);
+    const block = linesToCopy(line).map((candidate) => structuredClone(candidate));
+    const text = scriptToPlainText("", "", block);
+    const html = scriptToHtml("", "", block, kind);
+    copiedBlockRef.current = { text, lines: block };
+    let copied = false;
+    try {
+      if (window.ClipboardItem && navigator.clipboard.write) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/html": new Blob([html], { type: "text/html" }),
+            "text/plain": new Blob([text], { type: "text/plain" }),
+          }),
+        ]);
+      } else {
+        await navigator.clipboard.writeText(text);
+      }
+      copied = true;
+    } catch {
+      copied = copyWithCommand(text, html);
+    }
+    if (copied) {
+      flashStatus(block.length === 1 ? "Copied line." : `Copied ${block.length} lines.`);
+    } else {
+      copiedBlockRef.current = null;
+      flashStatus("Could not copy to clipboard.");
+    }
+  }
+
+  // Fallback where the Clipboard API is refused: the browser's copy command,
+  // with the data set in its copy event. Runs ahead of the editor's own copy
+  // handler, which would otherwise copy the selected text instead.
+  function copyWithCommand(text, html) {
+    let wrote = false;
+    const handleCopy = (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      event.clipboardData.setData("text/plain", text);
+      event.clipboardData.setData("text/html", html);
+      wrote = true;
+    };
+    document.addEventListener("copy", handleCopy, { capture: true, once: true });
+    try {
+      document.execCommand("copy");
+    } catch {
+      // Treated as not copied below.
+    }
+    document.removeEventListener("copy", handleCopy, { capture: true });
+    return wrote;
+  }
+
+  // Pasting a block from the copy button: its lines go in after the line being
+  // edited (or in place of it, if it's empty), as one undo step.
+  function pasteCopiedBlock(event) {
+    const copied = copiedBlockRef.current;
+    const pasted = event.clipboardData.getData("text/plain").replace(/\r\n?/g, "\n");
+    // Only into a script line, not the title page.
+    if (!copied || pasted !== copied.text || !event.target.closest?.(".script-line")) return false;
+    const index = lines.findIndex((line) => line.id === activeId);
+    if (index < 0) return false;
+    event.preventDefault();
+    const allowed = new Set(lineTypes.map((type) => type.id));
+    const block = copied.lines.map((line) => ({
+      ...structuredClone(line),
+      id: crypto.randomUUID(),
+      type: allowed.has(line.type) ? line.type : "scene-description",
+    }));
+    const current = lines[index];
+    const replaces = current.type !== DUAL && !current.text;
+    const last = block[block.length - 1];
+    historyRef.current.isolateNext = true;
+    setOpenLineTypeMenuId(null);
+    aimCaretAtEnd(last);
+    setLines((existing) => {
+      const at = existing.findIndex((line) => line.id === current.id);
+      if (at < 0) return existing;
+      const next = [...existing];
+      next.splice(replaces ? at : at + 1, replaces ? 1 : 0, ...block);
+      return next;
+    });
+    setActiveId(last.id);
+    return true;
+  }
+
   function handleRangePaste(event) {
-    if (!orderedRange) return;
+    if (!orderedRange) {
+      pasteCopiedBlock(event);
+      return;
+    }
     event.preventDefault();
     replaceSelectedRange(event.clipboardData.getData("text/plain").replace(/\s*\n\s*/g, " "));
   }
@@ -3731,6 +3866,19 @@ function App() {
                         </button>
                         <button
                           type="button"
+                          className="line-type-toggle line-copy-button"
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            copyBlock(line);
+                          }}
+                          aria-label="Copy block"
+                          title="Copy Block"
+                        >
+                          <Copy size={14} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
                           className="line-type-toggle line-delete-button"
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={(event) => {
@@ -3743,7 +3891,7 @@ function App() {
                         </button>
 
                         {openLineTypeMenuId === line.id && (
-                          <div className="line-type-menu" role="menu">
+                          <div className="line-type-menu" role="menu" ref={placeLineTypeMenu}>
                             {lineTypes.map((type) => (
                               <button
                                 key={type.id}

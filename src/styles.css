@@ -1491,17 +1491,18 @@ textarea {
 .line-type-menu-wrap {
   position: absolute;
   top: 50%;
-  left: calc(100% + 16px);
+  /* Type, copy and delete fit inside the 1in right margin: 12 + 3 x 24 + 2 x 4 = 92px. */
+  left: calc(100% + 12px);
   z-index: 3;
   display: flex;
-  gap: 6px;
+  gap: 4px;
   transform: translateY(-50%);
 }
 
 .line-type-toggle {
   display: grid;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   font-family: Inter, ui-sans-serif, system-ui, sans-serif;
   place-items: center;
   padding: 0;
@@ -1530,15 +1531,24 @@ textarea {
 .line-type-menu {
   position: absolute;
   top: calc(100% + 4px);
-  /* Right-aligned under the type toggle, not the delete button beside it. */
-  right: 34px;
+  /* Right-aligned under the type toggle, not the copy and delete buttons
+     beside it (24px buttons, 4px gaps). */
+  right: 56px;
   display: grid;
   min-width: 168px;
   padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background: #fff9f1;
   border: 2px solid #251d2b;
   border-radius: 8px;
   box-shadow: 4px 4px 0 rgba(37, 29, 43, 0.2);
+}
+
+/* Set by placeLineTypeMenu when there's no room below the line. */
+.line-type-menu[data-placement="above"] {
+  top: auto;
+  bottom: calc(100% + 4px);
 }
 
 .line-type-menu-item {
