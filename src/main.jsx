@@ -1026,6 +1026,57 @@ function classifyLine(text, previousType, kind = FILM) {
   return "scene-description";
 }
 
+// "BLACKOUT", "Blackout.", "(Slow blackout.)": always a stage direction,
+// even right under a speech.
+function isBlackout(text) {
+  const trimmed = text.trim();
+  if (/^\(?\s*black\s+out[.!]?\s*\)?$/i.test(trimmed)) return true;
+  return /\bblack-?out\b/i.test(trimmed) && trimmed.split(/\s+/).length <= 5;
+}
+
+// Short lines on their own that are directions, never a speaker's name.
+const notSpeakerNames = new Set([
+  "BEAT", "PAUSE", "SILENCE", "CURTAIN", "END", "THE END", "END OF PLAY", "END OF SCENE",
+  "LIGHTS UP", "LIGHTS DOWN", "LIGHTS OUT", "INTERMISSION", "LATER", "CONTINUOUS",
+]);
+
+// The name a line would be if it were a speaker's cue on its own line:
+// "Mom", "MRS. HALE", "Dad:", "Jo (O.S.)". Null when it can't be one.
+function speakerKey(text) {
+  const name = text.trim().replace(/\s*:$/, "").replace(/\s*\([^()]*\)$/, "").trim();
+  if (!name || name.length > 32 || name.split(/\s+/).length > 4) return null;
+  if (!/^[A-Z]/.test(name) || /[.!?,;:"]$/.test(name) || /[,;!?"()]/.test(name)) return null;
+  if (sceneHeadingPattern.test(name) || transitionPattern.test(name) || actTitlePattern.test(name) || theaterScenePattern.test(name)) return null;
+  const key = name.toUpperCase().replace(/\s+/g, " ");
+  if (notSpeakerNames.has(key) || isBlackout(name)) return null;
+  return key;
+}
+
+// Old scripts typed flush left mark a speech only by the speaker's name on a
+// line of its own, the speech on the line under it. A short name line that
+// keeps coming back is a speaker. Returns the set of those names.
+function findSpeakers(entries) {
+  const keys = entries.map(({ text }) => speakerKey(text));
+  const repeated = (counts) => new Set([...counts].filter(([, count]) => count >= 2).map(([key]) => key));
+
+  // Every short line that turns up twice, with something under it.
+  const firstCounts = new Map();
+  keys.forEach((key, index) => {
+    if (key && index + 1 < keys.length) firstCounts.set(key, (firstCounts.get(key) ?? 0) + 1);
+  });
+  const candidates = repeated(firstCounts);
+
+  // Read through again: the line under a name is its speech, not a name,
+  // so a repeated short reply ("Yes") doesn't count as a speaker.
+  const counts = new Map();
+  for (let index = 0; index < keys.length - 1; index += 1) {
+    if (!candidates.has(keys[index])) continue;
+    counts.set(keys[index], (counts.get(keys[index]) ?? 0) + 1);
+    index += 1;
+  }
+  return repeated(counts);
+}
+
 const authorLinePattern = /^(?:written\s+)?by(?:\s+(.+))?$/i;
 
 // Pulls a title and author off the top of imported text: Sketchy's own
@@ -1105,11 +1156,12 @@ function parseScriptText(rawText, { joinWrappedLines = false, kind = FILM } = {}
       .map((text, index) => ({ text, continues: index > 0 })),
   );
   const { title, author, entries } = takeTitleHeader(allEntries);
+  const speakers = findSpeakers(entries);
 
   const parsed = [];
   // A dual dialogue line still taking the second speaker's lines.
   let collectingRight = null;
-  for (const { text: sourceLine, continues } of entries) {
+  for (const [index, { text: sourceLine, continues }] of entries.entries()) {
     if (collectingRight && parsed.at(-1) === collectingRight) {
       const right = collectingRight.dual.right;
       // Lines right under the second speech (no blank line) are still part of it.
@@ -1143,7 +1195,29 @@ function parseScriptText(rawText, { joinWrappedLines = false, kind = FILM } = {}
     }
 
     const previous = parsed.at(-1);
-    if (joinWrappedLines && continues && previous && previous.type !== DUAL && continuesWrappedLine(previous, sourceLine)) {
+    // Right under a name (and any parenthetical after it) comes the speech.
+    const expectsSpeech =
+      previous?.type === "character" || (previous?.type === "parenthetical" && parsed.at(-2)?.type === "character");
+    // A known speaker's name. Once the script is known to mark speeches this
+    // way, a name-like line right after a speech (or one ending in ":") is a
+    // speaker too, even one who only speaks once.
+    const key = speakerKey(sourceLine);
+    const isSpeakerCue =
+      !expectsSpeech &&
+      Boolean(key) &&
+      (speakers.has(key) ||
+        (speakers.size > 0 && index + 1 < entries.length && (previous?.type === "dialogue" || /:$/.test(sourceLine))));
+    const blackout = isBlackout(sourceLine);
+
+    if (
+      joinWrappedLines &&
+      continues &&
+      previous &&
+      previous.type !== DUAL &&
+      !isSpeakerCue &&
+      !blackout &&
+      continuesWrappedLine(previous, sourceLine)
+    ) {
       previous.text = joinWrapped(previous.text, sourceLine);
       // A parenthetical that wrapped reads as dialogue until its ")" arrives.
       if (previous.type === "dialogue" && /^\(.+\)$/.test(previous.text)) {
@@ -1156,12 +1230,18 @@ function parseScriptText(rawText, { joinWrappedLines = false, kind = FILM } = {}
     // Still inside a speech (no blank line yet): more dialogue, or a
     // parenthetical, belongs to the speech, not to new description.
     const insideSpeech = continues && ["dialogue", "parenthetical"].includes(previous?.type);
-    const type = classifyLine(sourceLine, insideSpeech ? "character" : previous?.type, kind);
+    let type = classifyLine(sourceLine, insideSpeech ? "character" : previous?.type, kind);
     if (!type) continue;
+    if (isSpeakerCue) type = "character";
+    else if (blackout) type = "scene-description";
+    // The opening line sets the scene: it isn't a name unless that name
+    // speaks again later.
+    else if (index === 0 && type === "character") type = "scene-description";
+    const text = type === "character" ? sourceLine.replace(/\s*:$/, "") : sourceLine;
     parsed.push({
       id: crypto.randomUUID(),
       type,
-      text: cleanStoredText(type, sourceLine),
+      text: cleanStoredText(type, text),
     });
   }
 
