@@ -1146,6 +1146,14 @@ textarea {
   font-weight: 700;
 }
 
+/* A long title wraps onto more lines; the app sets its height to fit them. */
+textarea.screenplay-title {
+  overflow: hidden;
+  resize: none;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
 .sheet-line {
   min-height: 16px;
   white-space: pre-wrap;

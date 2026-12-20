@@ -1409,6 +1409,15 @@ function SketchyMascot({ className = "" }) {
   );
 }
 
+// Grows the title page's title box to fit every line its title wraps onto.
+function fitTitleHeight(element) {
+  if (!element) return;
+  const lineHeight = parseFloat(getComputedStyle(element).lineHeight) || LINE_HEIGHT;
+  element.style.height = "0px";
+  const rows = Math.max(1, Math.round(element.scrollHeight / lineHeight));
+  element.style.height = `${rows * lineHeight}px`;
+}
+
 function App() {
   const [title, setTitle] = useState(UNTITLED);
   const [author, setAuthor] = useState("");
@@ -1732,6 +1741,9 @@ function App() {
   }
 
   useLayoutEffect(measureLineHeights, [lines]);
+  // Refit the title box whenever the title, or the page it sits on, changes.
+  const titleInputRef = useRef(null);
+  useLayoutEffect(() => fitTitleHeight(titleInputRef.current), [title, kind, activeScriptId]);
 
   useEffect(() => {
     document.fonts?.ready.then(measureLineHeights);
@@ -3854,12 +3866,17 @@ function App() {
           {/* The title page: title, "By" and author, centered on the page. */}
           <div className={`sheet page title-sheet ${kindClass(kind)}`} aria-label="Title page">
             <div className="title-page">
-              <input
+              {/* A textarea so a long title wraps onto more lines, as it does
+                  in the PDF. It never holds a line break of its own. */}
+              <textarea
+                ref={titleInputRef}
+                rows={1}
                 className="screenplay-title title-page-title"
                 value={title}
-                onChange={(event) => setTitle(event.target.value)}
+                onChange={(event) => setTitle(event.target.value.replace(/\s*\n\s*/g, " "))}
                 onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === "ArrowDown") {
+                  const { selectionStart, value } = event.currentTarget;
+                  if (event.key === "Enter" || (event.key === "ArrowDown" && selectionStart === value.length)) {
                     event.preventDefault();
                     const authorInput = document.getElementById("script-author");
                     authorInput?.focus();
