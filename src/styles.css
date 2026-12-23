@@ -1070,9 +1070,14 @@ textarea {
   line-height: 16px;
 }
 
+/* Plays have 1in margins all around; film keeps 1.5in on the left. */
+.sheet.is-theater {
+  padding-left: 1in;
+}
+
 .page {
   background: var(--page-bg);
-  /* Outline, not border, so the text area stays exactly 6in wide. */
+  /* Outline, not border, so the text area keeps its exact width. */
   outline: 1px solid rgba(37, 29, 43, 0.12);
   box-shadow: var(--page-shadow);
 }
@@ -1096,6 +1101,10 @@ textarea {
   line-height: 16px;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.is-theater .sheet-running-header {
+  left: 1in;
 }
 
 /* The title page, in front of the script: title, "By" and author, a blank
@@ -1154,6 +1163,102 @@ textarea.screenplay-title {
   overflow-wrap: break-word;
 }
 
+/* A play's contact details: the bottom right corner of the title page's
+   text area. */
+.title-page-contact {
+  position: absolute;
+  right: 1in;
+  bottom: 1in;
+  width: 6.5in;
+  text-align: right;
+}
+
+.title-page-contact > div {
+  overflow-wrap: break-word;
+}
+
+.author-input.contact-input {
+  text-align: right;
+}
+
+/* A play's front matter pages: character breakdown, setting and time. The
+   editor's boxes and the PDF's text share these rules. */
+.front-heading {
+  font-weight: 700;
+}
+
+.cast-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1.4in 0.7in 0.7in 3.1in;
+  column-gap: 0.2in;
+  align-items: start;
+}
+
+.front-text,
+.cast-cell {
+  min-width: 0;
+  min-height: 16px;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.front-field {
+  display: block;
+  width: 100%;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  resize: none;
+  color: var(--text-color);
+  background: transparent;
+  border: 0;
+  outline: 0;
+  font: inherit;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.front-field::placeholder {
+  color: rgba(17, 17, 17, 0.28);
+}
+
+/* In the right margin, on the row in use or under the mouse. */
+.cast-delete {
+  position: absolute;
+  top: -4px;
+  left: calc(100% + 12px);
+  opacity: 0;
+}
+
+.cast-row:hover > .cast-delete,
+.cast-row:focus-within > .cast-delete {
+  opacity: 1;
+}
+
+/* In the blank lines under the last character, so it takes up no room. */
+.cast-add {
+  position: absolute;
+  top: calc(100% + 10px);
+  left: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  color: var(--text-color);
+  background: var(--surface-color);
+  border: 2px solid var(--border-color);
+  border-radius: 8px;
+  cursor: pointer;
+  font: 700 12px/1 Inter, ui-sans-serif, system-ui, sans-serif;
+}
+
+.cast-add:hover {
+  background: #fff0a7;
+}
+
 .sheet-line {
   min-height: 16px;
   white-space: pre-wrap;
@@ -1174,29 +1279,20 @@ textarea.screenplay-title {
   margin-inline: auto;
 }
 
-/* Theater scripts. Act titles: 18pt, bold, underlined and centered, with
-   three extra blank lines under them (main.jsx starts each act on a new
-   page). Scene titles: 14pt, bold and centered. Scene descriptions (stage
-   directions): italic, indented 1.125in from the left margin, and wrapped
-   in parentheses the editor adds (see isWrapped in main.jsx). Each line box
-   is a whole number of 24px rows so the editor's boxes snap to it. */
+/* Theater scripts, all in 12pt. Act titles: bold, underlined and centered,
+   with three extra blank lines under them (main.jsx starts each act on a new
+   page). Scene titles: bold and centered. Scene descriptions (stage
+   directions): italic, indented 1.625in from the left margin, and wrapped
+   in parentheses the editor adds (see isWrapped in main.jsx). */
 .is-theater .sheet-line--act-title,
 .is-theater .script-line.act-title {
   padding-bottom: 48px;
-  font-size: 24px;
-  line-height: 24px;
 }
 
 /* Line controls sit beside the act title's text, not the space under it. */
 .is-theater .script-line.act-title > .line-drag-handle,
 .is-theater .script-line.act-title > .line-type-menu-wrap {
-  top: 12px;
-}
-
-.is-theater .sheet-line--scene-title,
-.is-theater .script-line.scene-title {
-  font-size: 18.667px;
-  line-height: 24px;
+  top: 8px;
 }
 
 .is-theater .sheet-line--act-title,
@@ -1215,30 +1311,30 @@ textarea.screenplay-title {
 }
 
 .is-theater .sheet-line--scene-description {
-  margin-left: 1.125in;
+  margin-left: 1.625in;
   font-style: italic;
 }
 
 .is-theater .scene-description textarea {
-  width: calc(100% - 1.125in);
-  margin-left: 1.125in;
+  width: calc(100% - 1.625in);
+  margin-left: 1.625in;
   font-style: italic;
 }
 
 .is-theater .scene-description > .formatted-mirror {
-  left: 1.125in;
-  width: calc(100% - 1.125in);
+  left: 1.625in;
+  width: calc(100% - 1.625in);
   font-style: italic;
 }
 
-/* Theater speeches: the character name starts 2.5in into the text area
+/* Theater speeches: the character name starts 3in into the text area
    (4in from the page edge) instead of being centered, and dialogue runs
    the full width of the text area. The name box keeps its full width; the
-   2.5in is padding inside it. */
+   3in is padding inside it. */
 .is-theater .sheet-line--character,
 .is-theater .character .line-input,
 .is-theater .character > .selection-mirror {
-  padding-left: 2.5in;
+  padding-left: 3in;
   text-align: left;
 }
 
@@ -1392,6 +1488,10 @@ textarea.screenplay-title {
   font-family: "Courier Prime", "Courier New", Courier, monospace;
   font-size: 16px;
   line-height: 16px;
+}
+
+.line-measurer.is-theater {
+  width: 6.5in;
 }
 
 .script-line {
@@ -2435,6 +2535,10 @@ textarea.screenplay-title {
   /* The title page centers its lines in the 9in between the margins. */
   .print-sheet.title-sheet {
     height: 10in;
+  }
+
+  .title-page-contact {
+    bottom: 0;
   }
 
   .print-sheet:last-child {
