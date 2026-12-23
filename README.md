@@ -5,6 +5,7 @@ A screenplay editor that works like a text editor. **[Open Sketchy](https://toni
 ![Sketchy, Fun theme](docs/screenshots/fun-theme.png)
 
 - Standard screenplay formatting on real Letter-size pages, for film or theater, with a title page up front
+- Plays get contact details on the title page, plus a character breakdown, setting and time
 - Download a PDF that matches the screen exactly
 - Suggests the next speaker's name: Enter takes it and moves you on, Tab changes the line type
 - Dual dialogue: two characters side by side, in the PDF and in Fountain copies too

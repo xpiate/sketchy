@@ -351,6 +351,108 @@ function loadStoredScripts() {
   return { scripts: [script], active: script };
 }
 
+// A play's front matter: the contact details on its title page, then the
+// character breakdown, setting and time on pages of their own.
+const CONTACT_FIELDS = [
+  { id: "name", label: "Name" },
+  { id: "address1", label: "Address" },
+  { id: "address2", label: "Address continued" },
+  { id: "phone", label: "Phone number" },
+  { id: "email", label: "Email" },
+];
+const CAST_COLUMNS = [
+  { id: "name", heading: "NAME", label: "Name" },
+  { id: "age", heading: "AGE", label: "Age" },
+  { id: "sex", heading: "SEX", label: "Sex" },
+  { id: "details", heading: "DETAILS", label: "Details and relationships" },
+];
+const FRONT_HEADINGS = { characters: "CHARACTER BREAKDOWN", setting: "SETTING", time: "TIME" };
+const FRONT_PLACEHOLDERS = { setting: "Where the play takes place", time: "When the play takes place" };
+
+function createCharacter(fields = {}) {
+  return { name: "", age: "", sex: "", details: "", ...fields, id: crypto.randomUUID() };
+}
+
+// Fills in whatever a stored script's front matter is missing. Scripts saved
+// before there was any have none at all.
+function normalizeFront(front) {
+  return {
+    contact: Object.fromEntries(CONTACT_FIELDS.map(({ id }) => [id, front?.contact?.[id] ?? ""])),
+    characters: front?.characters?.length ? front.characters : [createCharacter()],
+    setting: front?.setting ?? "",
+    time: front?.time ?? "",
+  };
+}
+
+function isCharacterBlank(character) {
+  return CAST_COLUMNS.every(({ id }) => !character[id].trim());
+}
+
+function contactLines(front) {
+  return CONTACT_FIELDS.map(({ id }) => front.contact[id].trim()).filter(Boolean);
+}
+
+function hasFrontPages(front) {
+  return Boolean(front.setting.trim() || front.time.trim() || !front.characters.every(isCharacterBlank));
+}
+
+// Which box two versions of the front matter differ in, for undo steps.
+function changedFrontField(before, after) {
+  const contact = CONTACT_FIELDS.find(({ id }) => before.contact[id] !== after.contact[id]);
+  if (contact) return `contact-${contact.id}`;
+  for (const [index, character] of after.characters.entries()) {
+    const previous = before.characters[index];
+    const column = CAST_COLUMNS.find(({ id }) => character[id] !== previous?.[id]);
+    if (column) return `${character.id}-${column.id}`;
+  }
+  return before.setting !== after.setting ? "setting" : "time";
+}
+
+// The front matter pages as a list of blocks, each measured and placed whole.
+// `gap` is the space above a block that isn't first on its page.
+function frontBlocks(front) {
+  const heading = (field, gap) => ({ id: `front-heading-${field}`, type: "heading", field, gap, keepWithNext: true });
+  return [
+    heading("characters", 0),
+    { id: "front-columns", type: "columns", gap: LINE_HEIGHT, keepWithNext: true },
+    ...front.characters.map((character) => ({ id: `front-${character.id}`, type: "character", character, gap: LINE_HEIGHT })),
+    heading("setting", 3 * LINE_HEIGHT),
+    { id: "front-setting", type: "text", field: "setting", gap: LINE_HEIGHT },
+    heading("time", 3 * LINE_HEIGHT),
+    { id: "front-time", type: "text", field: "time", gap: LINE_HEIGHT },
+  ];
+}
+
+// Splits the front matter into pages, each an array of { block, gap }.
+function paginateFront(blocks, measuredHeights) {
+  const heightOf = (block) => measuredHeights[block.id] ?? LINE_HEIGHT;
+  const pages = [[]];
+  let used = 0;
+  blocks.forEach((block, index) => {
+    let needed = heightOf(block);
+    for (let next = index; blocks[next].keepWithNext; next += 1) {
+      needed += blocks[next + 1].gap + heightOf(blocks[next + 1]);
+    }
+    if (pages.at(-1).length && used + block.gap + needed > PAGE_CONTENT_HEIGHT) {
+      pages.push([]);
+      used = 0;
+    }
+    const gap = pages.at(-1).length ? block.gap : 0;
+    pages.at(-1).push({ block, gap });
+    used += gap + heightOf(block);
+  });
+  return pages;
+}
+
+function romanNumeral(number) {
+  let rest = number;
+  let roman = "";
+  for (const [value, digits] of [[100, "c"], [90, "xc"], [50, "l"], [40, "xl"], [10, "x"], [9, "ix"], [5, "v"], [4, "iv"], [1, "i"]]) {
+    for (; rest >= value; rest -= value) roman += digits;
+  }
+  return roman;
+}
+
 function freshHistory() {
   return { past: [], future: [], current: null, lastChange: 0, burstStart: 0, applying: false, lastTarget: null };
 }
@@ -530,11 +632,73 @@ function PageHeader({ pageIndex, title, author }) {
   );
 }
 
+// One block of the front matter as plain text, for the PDF and for measuring.
+function FrontBlockSheet({ block, front }) {
+  if (block.type === "heading") return <div className="front-heading">{FRONT_HEADINGS[block.field]}</div>;
+  // The extra space keeps a last, empty line as tall as it is in the editor.
+  if (block.type === "text") return <div className="front-text">{`${front[block.field]} `}</div>;
+  return (
+    <div className={`cast-row${block.type === "columns" ? " front-heading" : ""}`}>
+      {CAST_COLUMNS.map(({ id, heading }) => (
+        <div className="cast-cell" key={id}>
+          {block.type === "columns" ? heading : block.character[id] || " "}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// A text box in the front matter that grows to fit its text. Typing can push
+// its block onto another page, which makes a new box: focusRef, the key and
+// caret of the box being typed in, carries the focus over. Setting focusRef
+// to a box that isn't there yet focuses it when it appears.
+function FrontField({ fieldKey, value, label, placeholder = label, multiline = false, focusRef, onChange, onEnter }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => fitTitleHeight(ref.current), [value]);
+  useLayoutEffect(() => {
+    const pending = focusRef.current;
+    if (pending?.key !== fieldKey || document.activeElement === ref.current) return;
+    ref.current.focus({ preventScroll: true });
+    ref.current.setSelectionRange(pending.start, pending.end);
+    ref.current.scrollIntoView({ block: "nearest" });
+  }, []);
+  const remember = ({ type, currentTarget }) => {
+    // A new row waiting for the focus outranks the box it was added from.
+    if (type !== "focus" && focusRef.current?.isNew && focusRef.current.key !== fieldKey) return;
+    focusRef.current = { key: fieldKey, start: currentTarget.selectionStart, end: currentTarget.selectionEnd };
+  };
+  return (
+    <textarea
+      ref={ref}
+      rows={1}
+      className="front-field"
+      data-front-field={fieldKey}
+      value={value}
+      placeholder={placeholder}
+      aria-label={label}
+      onFocus={remember}
+      onSelect={remember}
+      onBlur={() => {
+        if (focusRef.current?.key === fieldKey) focusRef.current = null;
+      }}
+      onChange={(event) => {
+        remember(event);
+        onChange(multiline ? event.target.value : event.target.value.replace(/\s*\n\s*/g, " "));
+      }}
+      onKeyDown={(event) => {
+        if (multiline || event.key !== "Enter" || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        onEnter?.(event);
+      }}
+    />
+  );
+}
+
 // Static, print-only copy of the on-screen pages. The editor's inputs don't
 // print reliably, so the PDF is rendered from plain text using the exact same
 // pagination and page geometry as the screen. A title page comes first:
 // the title, "By" and the author, centered across and down the page.
-function PrintScript({ title, author, pages, kind }) {
+function PrintScript({ title, author, front, frontPages, pages, kind }) {
   return (
     <div className="print-script" aria-hidden="true">
       <div className={`sheet print-sheet title-sheet ${kindClass(kind)}`}>
@@ -547,7 +711,24 @@ function PrintScript({ title, author, pages, kind }) {
             </>
           )}
         </div>
+        {kind === THEATER && (
+          <div className="title-page-contact">
+            {contactLines(front).map((text, index) => (
+              <div key={index}>{text}</div>
+            ))}
+          </div>
+        )}
       </div>
+      {frontPages.map((blocks, pageIndex) => (
+        <div className={`sheet print-sheet ${kindClass(kind)}`} key={`print-front-${pageIndex}`}>
+          <div className="sheet-number">{romanNumeral(pageIndex + 1)}.</div>
+          {blocks.map(({ block, gap }) => (
+            <div style={{ marginTop: gap }} key={block.id}>
+              <FrontBlockSheet block={block} front={front} />
+            </div>
+          ))}
+        </div>
+      ))}
       {pages.map((pageLines, pageIndex) => (
         <div className={`sheet print-sheet ${kindClass(kind)}`} key={`print-page-${pageIndex}`}>
           <PageHeader pageIndex={pageIndex} title={title} author={author} />
@@ -587,13 +768,19 @@ function DualDialogueSheet({ line }) {
   );
 }
 
-// Hidden copy of every line at page width, used to measure real line heights.
-function LineMeasurer({ lines, measureRef, kind }) {
+// Hidden copy of every line, and every front matter block, at page width,
+// used to measure real heights.
+function LineMeasurer({ lines, front, blocks, measureRef, kind }) {
   return (
     <div className={`line-measurer ${kindClass(kind)}`} ref={measureRef} aria-hidden="true">
       {lines.map((line) => (
         <div className={sheetLineClass(line, false)} data-line-id={line.id} key={line.id}>
           {line.type === DUAL ? <DualDialogueSheet line={line} /> : sheetText(line) || " "}
+        </div>
+      ))}
+      {blocks.map((block) => (
+        <div data-line-id={block.id} key={block.id}>
+          <FrontBlockSheet block={block} front={front} />
         </div>
       ))}
     </div>
@@ -606,16 +793,34 @@ function escapeHtml(text) {
 
 // Plain-text copy in Fountain style: one element per line, a blank line
 // between elements, none inside a speech. Pastes cleanly and re-imports.
-function scriptToPlainText(scriptTitle, scriptAuthor, scriptLines) {
+// `front` is a play's front matter, null for film; takeFrontMatter reads it
+// back. Pages of it with nothing filled in are left out.
+function scriptToPlainText(scriptTitle, scriptAuthor, scriptLines, front = null) {
   const header = [scriptTitle.trim(), scriptAuthor.trim() ? `by ${scriptAuthor.trim()}` : ""].filter(Boolean);
   const body = groupBlocks(scriptLines).map((block) =>
     block.lines.map((line) => (line.type === DUAL ? dualPlainText(line) : displayText(line))).join("\n"),
   );
-  return [header.join("\n"), ...body].filter(Boolean).join("\n\n");
+  const frontParts = [];
+  if (front) {
+    frontParts.push(contactLines(front).join("\n"));
+    if (hasFrontPages(front)) {
+      const rows = front.characters
+        .filter((character) => !isCharacterBlank(character))
+        .map((character) => CAST_COLUMNS.map(({ id }) => character[id].trim()).join(" | "));
+      frontParts.push(
+        FRONT_HEADINGS.characters,
+        [CAST_COLUMNS.map(({ heading }) => heading).join(" | "), ...rows].join("\n"),
+        `${FRONT_HEADINGS.setting}\n${front.setting.trim()}`.trim(),
+        // No blank lines inside: the first one ends the front matter.
+        `${FRONT_HEADINGS.time}\n${front.time.trim().replace(/\n\s*\n/g, "\n")}`.trim(),
+      );
+    }
+  }
+  return [header.join("\n"), ...frontParts, ...body].filter(Boolean).join("\n\n");
 }
 
 // Rich-text copy for word processors and docs: screenplay indents and spacing.
-function scriptToHtml(scriptTitle, scriptAuthor, scriptLines, kind = FILM) {
+function scriptToHtml(scriptTitle, scriptAuthor, scriptLines, kind = FILM, front = null) {
   const font = "font-family:'Courier Prime','Courier New',Courier,monospace;font-size:12pt;line-height:1;";
   const typeStyle = {
     "scene-title": "",
@@ -624,10 +829,10 @@ function scriptToHtml(scriptTitle, scriptAuthor, scriptLines, kind = FILM) {
     parenthetical: "margin-left:1.44in;margin-right:1.44in;",
     dialogue: "margin-left:1in;margin-right:1in;",
     ...(kind === THEATER && {
-      "act-title": "text-align:center;font-weight:bold;text-decoration:underline;font-size:18pt;",
-      "scene-title": "text-align:center;font-weight:bold;font-size:14pt;",
-      "scene-description": "margin-left:1.125in;font-style:italic;",
-      character: "margin-left:2.5in;",
+      "act-title": "text-align:center;font-weight:bold;text-decoration:underline;",
+      "scene-title": "text-align:center;font-weight:bold;",
+      "scene-description": "margin-left:1.625in;font-style:italic;",
+      character: "margin-left:3in;",
       dialogue: "",
     }),
   };
@@ -636,10 +841,34 @@ function scriptToHtml(scriptTitle, scriptAuthor, scriptLines, kind = FILM) {
   // The title page: title, By, author, then a page break.
   const titlePage = [scriptTitle.trim() && [scriptTitle.trim(), "font-weight:bold;"]];
   if (scriptAuthor.trim()) titlePage.push(["By", "margin-top:12pt;"], [scriptAuthor.trim(), "margin-top:12pt;"]);
+  const contact = front ? contactLines(front) : [];
+  contact.forEach((text, index) => titlePage.push([text, `text-align:right;${index === 0 ? "margin-top:48pt;" : ""}`]));
   titlePage.filter(Boolean).forEach(([text, style], index, all) => {
     const pageBreak = index === all.length - 1 ? "page-break-after:always;" : "";
     parts.push(paragraph(escapeHtml(text), `text-align:center;${style}${pageBreak}`));
   });
+  if (front && hasFrontPages(front)) {
+    const heading = (field) =>
+      paragraph(`<b>${FRONT_HEADINGS[field]}</b>`, `font-weight:bold;${field === "characters" ? "" : "margin-top:36pt;"}`);
+    const text = (field, style = "") =>
+      paragraph(escapeHtml(front[field].trim()).replace(/\n/g, "<br>"), `margin-top:12pt;${style}`);
+    const row = (cells, style = "") =>
+      `<tr>${cells.map((cell) => `<td style="vertical-align:top;padding:0 0.2in 12pt 0;">${paragraph(cell, style)}</td>`).join("")}</tr>`;
+    const rows = front.characters
+      .filter((character) => !isCharacterBlank(character))
+      .map((character) => row(CAST_COLUMNS.map(({ id }) => escapeHtml(character[id].trim()))));
+    parts.push(
+      heading("characters"),
+      `<table style="width:100%;border-collapse:collapse;margin-top:12pt;">${row(
+        CAST_COLUMNS.map((column) => `<b>${column.heading}</b>`),
+        "font-weight:bold;",
+      )}${rows.join("")}</table>`,
+      heading("setting"),
+      text("setting"),
+      heading("time"),
+      text("time", "page-break-after:always;"),
+    );
+  }
   groupBlocks(scriptLines).forEach((block, blockIndex) => {
     block.lines.forEach((line, lineIndex) => {
       // Each act starts a new page, as on screen.
@@ -1117,6 +1346,65 @@ function takeTitleHeader(entries) {
   return { ...header, entries };
 }
 
+const castHeaderPattern = /^NAME[\s|]+AGE[\s|]+SEX[\s|]+DETAILS$/;
+
+// Pulls Sketchy's own front matter (from a copied play or its PDF) off the
+// top of imported text, after the title header: contact lines, then the
+// character breakdown with its columns split by "|", the setting and the
+// time. Returns null when the text has none.
+function takeFrontMatter(header, joinWrappedLines) {
+  const { entries } = header;
+  const start = entries.findIndex(({ text }) => text === FRONT_HEADINGS.characters);
+  // At most a title and the contact lines come first.
+  if (start < 0 || start > CONTACT_FIELDS.length + 1 || !castHeaderPattern.test(entries[start + 1]?.text ?? "")) return null;
+  const settingAt = entries.findIndex(({ text }, index) => index > start && text === FRONT_HEADINGS.setting);
+  const timeAt = entries.findIndex(({ text }, index) => index > settingAt && text === FRONT_HEADINGS.time);
+  if (settingAt < 0 || timeAt < 0) return null;
+
+  const before = entries.slice(0, start).map(({ text }) => text);
+  // With no author under it, the title is still the first line.
+  const title = header.title || header.author ? header.title : (before.shift() ?? "");
+  const contact = {};
+  const address = [];
+  before.forEach((text, index) => {
+    if (/\S@\S/.test(text)) contact.email = text;
+    else if (/^[+(]?\d[\d\s().+-]{5,}(?:(?:x|ext\.?)\s*\d+)?$/i.test(text)) contact.phone = text;
+    else if (index === 0 && !/^\d/.test(text)) contact.name = text;
+    else address.push(text);
+  });
+  [contact.address1, contact.address2] = [address[0], address.slice(1).join(", ")];
+
+  const characters = entries.slice(start + 2, settingAt).map(({ text }) => {
+    const [name = "", age = "", sex = "", ...details] = text.split("|").map((cell) => cell.trim());
+    return createCharacter({ name, age, sex, details: details.join(" | ") });
+  });
+
+  const joinText = (textEntries) =>
+    textEntries.reduce((text, entry, index) => {
+      if (index === 0) return entry.text;
+      if (!entry.continues) return `${text}\n\n${entry.text}`;
+      return joinWrappedLines ? joinWrapped(text, entry.text) : `${text}\n${entry.text}`;
+    }, "");
+
+  // The time runs to the next blank line. A PDF also has one under the heading.
+  let end = timeAt + 1;
+  const first = entries[end];
+  if (joinWrappedLines && first && !actTitlePattern.test(first.text) && !theaterScenePattern.test(first.text)) end += 1;
+  while (entries[end]?.continues) end += 1;
+
+  return {
+    title,
+    author: header.author,
+    front: normalizeFront({
+      contact,
+      characters,
+      setting: joinText(entries.slice(settingAt + 1, timeAt)),
+      time: joinText(entries.slice(timeAt + 1, end)),
+    }),
+    entries: entries.slice(end),
+  };
+}
+
 // Joins a printed line that wrapped onto the line before it. A line broken
 // at a hyphen or dash rejoins without a space.
 function joinWrapped(text, more) {
@@ -1155,7 +1443,8 @@ function parseScriptText(rawText, { joinWrappedLines = false, kind = FILM } = {}
       .filter(Boolean)
       .map((text, index) => ({ text, continues: index > 0 })),
   );
-  const { title, author, entries } = takeTitleHeader(allEntries);
+  const header = takeTitleHeader(allEntries);
+  const { title, author, front, entries } = (kind === THEATER && takeFrontMatter(header, joinWrappedLines)) || header;
   const speakers = findSpeakers(entries);
 
   const parsed = [];
@@ -1253,11 +1542,13 @@ function parseScriptText(rawText, { joinWrappedLines = false, kind = FILM } = {}
     }
   }
 
-  return { title, author, lines: parsed };
+  return { title, author, front, lines: parsed };
 }
 
 // A page number printed in a page's top or bottom margin: "2.", "2", "Page 2 of 9".
 const pageNumberPattern = /^(?:page\s+)?\d+\.?(?:\s+of\s+\d+)?$/i;
+// A play's front matter pages: "i.", "ii."
+const romanPageNumberPattern = /^[ivxlc]+\.$/;
 
 // Splits one printed row (its pieces sorted left to right) into the runs of
 // text a wide gap separates, as the two columns of dual dialogue are. Inside
@@ -1300,6 +1591,32 @@ function readDualDialogue(pageRows, index, wrapsFrom) {
   return { text: `${left.join("\n")}\n\n${right.join("\n")}`, end };
 }
 
+// Where the character breakdown's columns start, if this row is its headings.
+function castColumnStarts(row) {
+  if (!castHeaderPattern.test(row.text)) return null;
+  const starts = CAST_COLUMNS.map(({ heading }) => row.items.find((item) => item.text.trim() === heading)?.x);
+  return starts.every((x) => x !== undefined) ? starts : null;
+}
+
+// One character of the breakdown, over every row its cells wrap onto, as
+// "name | age | sex | details".
+function readCastRow(pageRows, index, wrapsFrom, columnStarts) {
+  const cells = columnStarts.map(() => "");
+  let end = index;
+  do {
+    const rowCells = columnStarts.map(() => []);
+    for (const item of pageRows[end].items) {
+      rowCells[Math.max(0, columnStarts.findLastIndex((x) => x <= item.x + 2))].push(item);
+    }
+    rowCells.forEach((items, column) => {
+      const text = rowSegments(items).map((segment) => segment.text).join(" ");
+      if (text) cells[column] = cells[column] ? joinWrapped(cells[column], text) : text;
+    });
+    end += 1;
+  } while (end < pageRows.length && wrapsFrom(end));
+  return { text: cells.join(" | "), end };
+}
+
 async function extractPdfText(file) {
   const pdfjsLib = await import("pdfjs-dist");
   const pdfWorker = await import("pdfjs-dist/build/pdf.worker.mjs?url");
@@ -1308,6 +1625,8 @@ async function extractPdfText(file) {
   const buffer = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: buffer }).promise;
   const pages = [];
+  // Set while reading a play's character breakdown, which can span pages.
+  let castColumns = null;
 
   for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
     const page = await pdf.getPage(pageNumber);
@@ -1334,13 +1653,14 @@ async function extractPdfText(file) {
       .map((row) => {
         const segments = rowSegments(row.items.sort((a, b) => a.x - b.x));
         const text = segments.map((segment) => segment.text).join(" ");
-        return { y: row.y, size: Math.max(...row.items.map((item) => item.size)), segments, text };
+        return { y: row.y, size: Math.max(...row.items.map((item) => item.size)), segments, text, items: row.items };
       })
       .filter((row) => row.text);
 
     // Page numbers sit above or below the text, alone or at the end of a
     // running header ("Title by Author ... 2."); the editor adds its own.
     const isPageNumberRow = (row) =>
+      romanPageNumberPattern.test(row.text) ||
       pageNumberPattern.test(row.text) || (row.segments.length > 1 && pageNumberPattern.test(row.segments.at(-1).text));
     if (pageRows.length && isPageNumberRow(pageRows[0])) pageRows.shift();
     if (pageRows.length && isPageNumberRow(pageRows.at(-1))) pageRows.pop();
@@ -1351,9 +1671,13 @@ async function extractPdfText(file) {
     const parts = [];
     for (let index = 0; index < pageRows.length; ) {
       const separator = index === 0 ? "" : wrapsFrom(index) ? "\n" : "\n\n";
-      const dual = readDualDialogue(pageRows, index, wrapsFrom);
-      parts.push(`${separator}${dual ? dual.text : pageRows[index].text}`);
-      index = dual ? dual.end : index + 1;
+      if (pageRows[index].text === FRONT_HEADINGS.setting) castColumns = null;
+      const block = castColumns
+        ? readCastRow(pageRows, index, wrapsFrom, castColumns)
+        : readDualDialogue(pageRows, index, wrapsFrom);
+      castColumns ??= castColumnStarts(pageRows[index]);
+      parts.push(`${separator}${block ? block.text : pageRows[index].text}`);
+      index = block ? block.end : index + 1;
     }
     pages.push(parts.join(""));
   }
@@ -1421,6 +1745,9 @@ function fitTitleHeight(element) {
 function App() {
   const [title, setTitle] = useState(UNTITLED);
   const [author, setAuthor] = useState("");
+  // A play's contact details, character breakdown, setting and time. Film
+  // scripts carry it blank and never show it.
+  const [front, setFront] = useState(() => normalizeFront());
   const [lines, setLines] = useState(initialLines);
   const [activeId, setActiveId] = useState(initialLines[0]?.id ?? null);
   const [importText, setImportText] = useState("");
@@ -1527,7 +1854,6 @@ function App() {
 
     if (resize) {
       // Snap to whole lines so the editor matches the measured page layout.
-      // Theater act and scene titles use taller lines than the rest.
       const lineHeight = parseFloat(getComputedStyle(element).lineHeight) || LINE_HEIGHT;
       element.style.height = "0px";
       const rows = Math.max(1, Math.round(element.scrollHeight / lineHeight));
@@ -1583,8 +1909,8 @@ function App() {
   setShownKind(kind);
 
   const liveScripts = useMemo(
-    () => scripts.map((script) => (script.id === activeScriptId ? { ...script, title, author, lines } : script)),
-    [scripts, activeScriptId, title, author, lines],
+    () => scripts.map((script) => (script.id === activeScriptId ? { ...script, title, author, front, lines } : script)),
+    [scripts, activeScriptId, title, author, front, lines],
   );
 
   useEffect(() => {
@@ -1608,6 +1934,7 @@ function App() {
     setActiveScriptId(script.id);
     setTitle(script.title);
     setAuthor(script.author);
+    setFront(normalizeFront(script.front));
     setLines(script.lines);
     setActiveId(script.lines[0]?.id ?? null);
     setOpenLineTypeMenuId(null);
@@ -1654,6 +1981,7 @@ function App() {
       {
         title: `${title.trim() || untitledFor(kind)} (Copy)`,
         author,
+        front,
         kind,
         lines: lines.map((line) => ({ ...line, id: crypto.randomUUID() })),
       },
@@ -1676,7 +2004,7 @@ function App() {
     const doomed = liveScripts[index];
     localStorage.setItem(
       STORAGE_BACKUP_KEY,
-      JSON.stringify({ title: doomed.title, author: doomed.author, lines: doomed.lines, kind: scriptKind(doomed) }),
+      JSON.stringify({ title: doomed.title, author: doomed.author, front: doomed.front, lines: doomed.lines, kind: scriptKind(doomed) }),
     );
     historiesRef.current.delete(id);
     const remaining = liveScripts.filter((script) => script.id !== id);
@@ -1709,6 +2037,7 @@ function App() {
       const script = openNewScript({
         title: parsed.title ?? untitledFor(scriptKind(parsed)),
         author: parsed.author ?? "",
+        front: parsed.front,
         lines: parsed.lines,
         kind: scriptKind(parsed),
       });
@@ -1723,6 +2052,11 @@ function App() {
     [activeId, lines],
   );
   const pages = useMemo(() => paginateLines(lines, lineHeights), [lines, lineHeights]);
+  const frontMatter = useMemo(() => (kind === THEATER ? frontBlocks(front) : []), [front, kind]);
+  const frontPages = useMemo(
+    () => (frontMatter.length ? paginateFront(frontMatter, lineHeights) : []),
+    [frontMatter, lineHeights],
+  );
 
   // Measure each line at page width before paint, then paginate with real heights.
   function measureLineHeights() {
@@ -1740,7 +2074,7 @@ function App() {
     });
   }
 
-  useLayoutEffect(measureLineHeights, [lines]);
+  useLayoutEffect(measureLineHeights, [lines, frontMatter]);
   // Refit the title box whenever the title, or the page it sits on, changes.
   const titleInputRef = useRef(null);
   useLayoutEffect(() => fitTitleHeight(titleInputRef.current), [title, kind, activeScriptId]);
@@ -1749,12 +2083,12 @@ function App() {
     document.fonts?.ready.then(measureLineHeights);
   }, []);
 
-  // Undo history: snapshots of { title, author, lines }. Quick runs of typing
+  // Undo history: snapshots of { title, author, front, lines }. Quick runs of typing
   // collapse into one step; adding or removing a line is always its own step.
   useEffect(() => {
     if (!isStorageHydrated) return;
     const history = historyRef.current;
-    const snapshot = { title, author, lines };
+    const snapshot = { title, author, front, lines };
 
     if (history.applying || !history.current) {
       history.applying = false;
@@ -1762,7 +2096,8 @@ function App() {
       return;
     }
 
-    // What was edited: the title, the author or the first line that changed.
+    // What was edited: the title, the author, a front matter box or the first
+    // line that changed.
     // Typing moves on to something else: that starts its own step too, so one
     // undo never takes back edits in two places.
     const previous = history.current;
@@ -1771,7 +2106,9 @@ function App() {
         ? "title"
         : author !== previous.author
           ? "author"
-          : (lines.find((line, index) => line !== previous.lines[index])?.id ??
+          : front !== previous.front
+            ? changedFrontField(previous.front, front)
+            : (lines.find((line, index) => line !== previous.lines[index])?.id ??
             (lines.length !== previous.lines.length ? "lines" : null));
     if (target === null && !history.isolateNext) {
       history.current = snapshot;
@@ -1800,7 +2137,7 @@ function App() {
     history.lastChange = structural ? 0 : now;
     setHistoryState({ canUndo: history.past.length > 0, canRedo: false });
     // activeId is stored for focus only; it doesn't create history steps.
-  }, [title, author, lines, isStorageHydrated]);
+  }, [title, author, front, lines, isStorageHydrated]);
 
   // The first line that differs between two snapshots: where the caret goes.
   function changedLine(fromLines, toLines) {
@@ -1814,19 +2151,58 @@ function App() {
   function applySnapshot(snapshot) {
     setLineRange(null);
     const history = historyRef.current;
-    const focusLine = changedLine(history.current.lines, snapshot.lines);
+    // Undoing an edit to the title page or front matter leaves the caret alone.
+    const focusLine = snapshot.lines === history.current.lines ? null : changedLine(history.current.lines, snapshot.lines);
     history.applying = true;
     history.current = snapshot;
     history.lastChange = 0;
     history.lastTarget = null;
     setTitle(snapshot.title);
     setAuthor(snapshot.author);
+    setFront(snapshot.front);
     setLines(snapshot.lines);
     if (focusLine) {
       aimCaretAtEnd(focusLine);
       setActiveId(focusLine.id);
     }
     setHistoryState({ canUndo: history.past.length > 0, canRedo: history.future.length > 0 });
+  }
+
+  const frontFocusRef = useRef(null);
+
+  function updateContact(field, text) {
+    setFront((current) => ({ ...current, contact: { ...current.contact, [field]: text } }));
+  }
+
+  function updateCharacter(id, field, text) {
+    setFront((current) => ({
+      ...current,
+      characters: current.characters.map((character) => (character.id === id ? { ...character, [field]: text } : character)),
+    }));
+  }
+
+  // Adds a blank character under the given one, ready to type a name in.
+  function addCharacter(afterId) {
+    const character = createCharacter();
+    historyRef.current.isolateNext = true;
+    frontFocusRef.current = { key: `${character.id}-name`, start: 0, end: 0, isNew: true };
+    setFront((current) => {
+      const index = current.characters.findIndex((candidate) => candidate.id === afterId);
+      return { ...current, characters: current.characters.toSpliced(index + 1, 0, character) };
+    });
+  }
+
+  function deleteCharacter(id) {
+    historyRef.current.isolateNext = true;
+    setFront((current) => ({ ...current, characters: current.characters.filter((character) => character.id !== id) }));
+  }
+
+  // Moves from one title page or front matter box to the next (or previous).
+  function focusFrontField(step, from = null) {
+    const fields = [...document.querySelectorAll(".page-stack [data-front-field]")];
+    const target = fields[from ? fields.indexOf(from) + step : 0] ?? document.getElementById("script-author");
+    target?.focus();
+    target?.setSelectionRange(target.value.length, target.value.length);
   }
 
   function undo() {
@@ -3266,8 +3642,8 @@ function App() {
   // plain-text version with one element per line for everything else.
   async function copyScriptToClipboard() {
     setIsMenuOpen(false);
-    const text = scriptToPlainText(title, author, lines);
-    const html = scriptToHtml(title, author, lines, kind);
+    const text = scriptToPlainText(title, author, lines, kind === THEATER ? front : null);
+    const html = scriptToHtml(title, author, lines, kind, kind === THEATER ? front : null);
 
     try {
       if (window.ClipboardItem && navigator.clipboard.write) {
@@ -3299,6 +3675,7 @@ function App() {
     openNewScript({
       title: parsed.title || importTitle || untitledFor(kindChoice),
       author: parsed.author,
+      front: parsed.front,
       lines: parsed.lines,
       kind: kindChoice,
     });
@@ -3852,7 +4229,7 @@ function App() {
             </>,
           )}
 
-        <LineMeasurer lines={lines} measureRef={measureRef} kind={kind} />
+        <LineMeasurer lines={lines} front={front} blocks={frontMatter} measureRef={measureRef} kind={kind} />
 
         <div
           ref={pageStackRef}
@@ -3896,7 +4273,8 @@ function App() {
                 onKeyDown={(event) => {
                   if (event.key === "Enter" || event.key === "ArrowDown") {
                     event.preventDefault();
-                    focusNextScriptInput();
+                    if (kind === THEATER) focusFrontField(1);
+                    else focusNextScriptInput();
                   } else if (event.key === "ArrowUp") {
                     event.preventDefault();
                     document.querySelector(".screenplay-title")?.focus();
@@ -3905,7 +4283,88 @@ function App() {
                 aria-label="Author name"
               />
             </div>
+            {kind === THEATER && (
+              <div className="title-page-contact" role="group" aria-label="Contact information">
+                {CONTACT_FIELDS.map(({ id, label }) => (
+                  <input
+                    key={id}
+                    className="author-input contact-input"
+                    data-front-field={`contact-${id}`}
+                    value={front.contact[id]}
+                    placeholder={label}
+                    aria-label={`Contact ${label.toLowerCase()}`}
+                    onChange={(event) => updateContact(id, event.target.value)}
+                    onKeyDown={(event) => {
+                      if (!["Enter", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+                      event.preventDefault();
+                      focusFrontField(event.key === "ArrowUp" ? -1 : 1, event.currentTarget);
+                    }}
+                  />
+                ))}
+              </div>
+            )}
           </div>
+
+          {/* A play's front matter, numbered i, ii, iii. */}
+          {frontPages.map((blocks, pageIndex) => (
+            <div
+              className={`sheet page ${kindClass(kind)}`}
+              key={`front-${pageIndex}`}
+              aria-label={`Front matter page ${romanNumeral(pageIndex + 1)}`}
+            >
+              <div className="sheet-number">{romanNumeral(pageIndex + 1)}.</div>
+              {blocks.map(({ block, gap }) => (
+                <div style={{ marginTop: gap }} key={block.id}>
+                  {block.type === "text" ? (
+                    <FrontField
+                      fieldKey={block.field}
+                      value={front[block.field]}
+                      label={block.field === "setting" ? "Setting" : "Time"}
+                      placeholder={FRONT_PLACEHOLDERS[block.field]}
+                      multiline
+                      focusRef={frontFocusRef}
+                      onChange={(text) => setFront((current) => ({ ...current, [block.field]: text }))}
+                    />
+                  ) : block.type === "character" ? (
+                    <div className="cast-row">
+                      {CAST_COLUMNS.map(({ id, label }) => (
+                        <FrontField
+                          key={id}
+                          fieldKey={`${block.character.id}-${id}`}
+                          value={block.character[id]}
+                          label={label}
+                          focusRef={frontFocusRef}
+                          onChange={(text) => updateCharacter(block.character.id, id, text)}
+                          onEnter={(event) =>
+                            id === "details" ? addCharacter(block.character.id) : focusFrontField(1, event.currentTarget)
+                          }
+                        />
+                      ))}
+                      {front.characters.length > 1 && (
+                        <button
+                          type="button"
+                          className="line-type-toggle line-delete-button cast-delete"
+                          onClick={() => deleteCharacter(block.character.id)}
+                          aria-label={`Delete ${block.character.name.trim() || "character"}`}
+                          title="Delete Character"
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      )}
+                      {block.character === front.characters.at(-1) && (
+                        <button type="button" className="cast-add" onClick={() => addCharacter(block.character.id)}>
+                          <Plus size={13} aria-hidden="true" />
+                          Add Character
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <FrontBlockSheet block={block} front={front} />
+                  )}
+                </div>
+              ))}
+            </div>
+          ))}
 
           {pages.map((pageLines, pageIndex) => (
             <div className={`sheet page ${kindClass(kind)}`} key={`page-${pageIndex}`} aria-label={`Script page ${pageIndex + 1}`}>
@@ -4080,7 +4539,7 @@ function App() {
                                 style={{
                                   left:
                                     kind === THEATER
-                                      ? `calc(2.5in + ${typedWidth}px)`
+                                      ? `calc(3in + ${typedWidth}px)`
                                       : `calc(50% + ${(typedWidth - suffixWidth) / 2}px)`,
                                 }}
                                 aria-hidden="true"
@@ -4304,7 +4763,7 @@ function App() {
         )}
       </div>
 
-      <PrintScript title={title} author={author} pages={pages} kind={kind} />
+      <PrintScript title={title} author={author} front={front} frontPages={frontPages} pages={pages} kind={kind} />
     </main>
   );
 }

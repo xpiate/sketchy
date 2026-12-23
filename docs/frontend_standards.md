@@ -37,6 +37,8 @@ These use normal sentence case instead:
 
 - The pages on screen and the downloaded PDF must look identical. Both use the `.sheet` rules in `src/styles.css` and the page geometry constants at the top of `src/main.jsx` (`PAGE_CONTENT_HEIGHT`, `LINE_HEIGHT`, `BLOCK_GAP`). Change them together.
 - Every script starts with a title page (title, "By", author, centered across and down the page) with no page number. Script pages after the first show "Title by Author" in light gray at the top left, on the page number's line.
+- A play's title page also has contact details at the bottom right. Its front matter follows (character breakdown, setting, time), numbered in lowercase roman numerals where script pages have their number; the script itself still starts at page 1. It lives in `script.front`; film scripts never show it.
+- Theater pages have 1in margins all around (6.5in of text). Film keeps a 1.5in left margin (6in of text).
 - A script is film or theater (`script.kind`), chosen when it's made. Pages carry `.is-film` or `.is-theater`, and theater-only layout rules hang off `.is-theater`.
 - Nothing may change the width of a line's text box on screen (padding, borders, buttons). Controls such as the line-type toggle sit in the page margin.
 
@@ -47,7 +49,7 @@ These use normal sentence case instead:
 
 ## Undo And Redo
 
-- Every change to a script must be undoable. Change lines only through `setLines`, `setTitle` or `setAuthor`: the history effect in `src/main.jsx` records them.
+- Every change to a script must be undoable. Change lines only through `setLines`, `setTitle`, `setAuthor` or `setFront`: the history effect in `src/main.jsx` records them.
 - Typing runs collapse into one step, but only while it stays in one place: moving on to another line, the title or the author starts a new step.
 - Anything else (adding, deleting, moving or reordering lines, changing a line's type, formatting) sets `historyRef.current.isolateNext = true` so it's one step of its own.
 
